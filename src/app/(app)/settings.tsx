@@ -1,0 +1,587 @@
+import {
+  View,
+  Text,
+  StyleSheet,
+  TouchableOpacity,
+  ScrollView,
+  Alert,
+  Modal,
+  TextInput,
+  Platform,
+} from 'react-native';
+import { useState, useContext } from 'react';
+import { AuthContext } from '../../context/AuthContext';
+import { useTheme, ThemeMode } from '../../context/ThemeContext';
+import { useBusiness } from '../../context/BusinessContext';
+import { signOut, sendPasswordResetEmail } from 'firebase/auth';
+import { auth } from '../../firebaseConfig';
+import { router } from 'expo-router';
+
+export default function SettingsScreen() {
+  const { user } = useContext(AuthContext);
+  const { mode, colors, isDark, setMode } = useTheme();
+  const { profile, updateProfile } = useBusiness();
+
+  const [showProfileModal, setShowProfileModal] = useState(false);
+  const [profileForm, setProfileForm] = useState({
+    businessName: profile.businessName || '',
+    ownerName: profile.ownerName || '',
+    phone: profile.phone || '',
+    address: profile.address || '',
+    upiId: profile.upiId || '',
+    gstNumber: profile.gstNumber || '',
+  });
+  const [savingProfile, setSavingProfile] = useState(false);
+
+  const openProfileModal = () => {
+    setProfileForm({
+      businessName: profile.businessName || '',
+      ownerName: profile.ownerName || '',
+      phone: profile.phone || '',
+      address: profile.address || '',
+      upiId: profile.upiId || '',
+      gstNumber: profile.gstNumber || '',
+    });
+    setShowProfileModal(true);
+  };
+
+  const handleSaveProfile = async () => {
+    if (!profileForm.businessName.trim()) {
+      Alert.alert('Required', 'Please enter a business name');
+      return;
+    }
+
+    setSavingProfile(true);
+    try {
+      await updateProfile(profileForm);
+      setShowProfileModal(false);
+      Alert.alert('Saved', 'Business profile updated successfully!');
+    } catch (error) {
+      console.error(error);
+      Alert.alert('Error', 'Failed to save business profile');
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  const handleLogout = () => {
+    const doLogout = async () => {
+      try {
+        await signOut(auth);
+        router.replace('/login');
+      } catch (error) {
+        const errorMessage = error instanceof Error ? error.message : 'An error occurred';
+        Alert.alert('Error', errorMessage);
+      }
+    };
+
+    if (Platform.OS === 'web') {
+      if (window.confirm('Are you sure you want to log out?')) {
+        doLogout();
+      }
+    } else {
+      Alert.alert('Logout', 'Are you sure you want to logout?', [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Logout', style: 'destructive', onPress: doLogout },
+      ]);
+    }
+  };
+
+  const handleChangePassword = async () => {
+    if (!user?.email) {
+      Alert.alert('Error', 'No user email found');
+      return;
+    }
+
+    try {
+      await sendPasswordResetEmail(auth, user.email);
+      Alert.alert(
+        'Password Reset Email Sent',
+        `A password reset link has been dispatched to ${user.email}. Check your inbox or spam folder.`
+      );
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Failed to send reset email';
+      Alert.alert('Error', msg);
+    }
+  };
+
+  const handleAboutApp = () => {
+    Alert.alert(
+      'About Credit Ledger',
+      'Credit Ledger App v1.2.0\n\n' +
+        'A comprehensive digital Udhar Khata (Credit & Debit Ledger) designed for retail stores, merchants, and small businesses.\n\n' +
+        '• Customer & Vendor Ledgers\n' +
+        '• WhatsApp & SMS Payment Reminders\n' +
+        '• PDF & CSV Statement Generation\n' +
+        '• In-app Tax Invoice Creator\n' +
+        '• Real-time Cloud Sync with Firebase\n\n' +
+        'Crafted with React Native & Expo SDK 58'
+    );
+  };
+
+  return (
+    <ScrollView
+      style={[styles.container, { backgroundColor: colors.background }]}
+      showsVerticalScrollIndicator={false}
+    >
+      {/* Profile Section */}
+      <View
+        style={[
+          styles.profileSection,
+          { backgroundColor: colors.card, borderBottomColor: colors.border },
+        ]}
+      >
+        <View style={[styles.avatarContainer, { backgroundColor: colors.surfaceSecondary }]}>
+          <Text style={styles.avatar}>🏪</Text>
+        </View>
+        <Text style={[styles.businessTitle, { color: colors.text }]}>
+          {profile.businessName || 'My Business'}
+        </Text>
+        <Text style={[styles.email, { color: colors.textSecondary }]}>{user?.email}</Text>
+        {profile.ownerName ? (
+          <Text style={[styles.ownerName, { color: colors.primary }]}>
+            Proprietor: {profile.ownerName}
+          </Text>
+        ) : null}
+      </View>
+
+      {/* Business Details Section */}
+      <View style={styles.section}>
+        <Text style={[styles.sectionTitle, { color: colors.textSecondary }]}>
+          Business Information
+        </Text>
+
+        <TouchableOpacity
+          style={[
+            styles.settingItem,
+            { backgroundColor: colors.card, borderColor: colors.border },
+          ]}
+          onPress={openProfileModal}
+          activeOpacity={0.7}
+        >
+          <View style={[styles.settingIcon, { backgroundColor: colors.surfaceSecondary }]}>
+            <Text style={{ fontSize: 20 }}>🏢</Text>
+          </View>
+          <View style={styles.settingContent}>
+            <Text style={[styles.settingTitle, { color: colors.text }]}>Business Profile</Text>
+            <Text style={[styles.settingSubtitle, { color: colors.textSecondary }]}>
+              {profile.phone
+                ? `${profile.phone} ${profile.upiId ? `• UPI: ${profile.upiId}` : ''}`
+                : 'Tap to configure business name, phone, address & UPI'}
+            </Text>
+          </View>
+          <Text style={[styles.arrow, { color: colors.primary }]}>Edit ›</Text>
+        </TouchableOpacity>
+      </View>
+
+      {/* Theme / Appearance Section */}
+      <View style={styles.section}>
+        <Text style={[styles.sectionTitle, { color: colors.textSecondary }]}>
+          App Theme & Appearance
+        </Text>
+
+        <View
+          style={[
+            styles.themeCard,
+            { backgroundColor: colors.card, borderColor: colors.border },
+          ]}
+        >
+          <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 12 }}>
+            <View style={[styles.settingIcon, { backgroundColor: colors.surfaceSecondary, marginRight: 10 }]}>
+              <Text style={{ fontSize: 20 }}>{isDark ? '🌙' : '☀️'}</Text>
+            </View>
+            <View>
+              <Text style={[styles.settingTitle, { color: colors.text }]}>Color Theme</Text>
+              <Text style={[styles.settingSubtitle, { color: colors.textSecondary }]}>
+                Current: {mode === 'system' ? 'System Default' : mode === 'dark' ? 'Dark Mode' : 'Light Mode'}
+              </Text>
+            </View>
+          </View>
+
+          {/* Segmented selector */}
+          <View style={[styles.themeSegmentContainer, { backgroundColor: colors.surfaceSecondary }]}>
+            {(['light', 'dark', 'system'] as ThemeMode[]).map((m) => {
+              const isSelected = mode === m;
+              return (
+                <TouchableOpacity
+                  key={m}
+                  style={[
+                    styles.themeSegmentBtn,
+                    isSelected && { backgroundColor: colors.card, elevation: 1 },
+                  ]}
+                  onPress={() => setMode(m)}
+                >
+                  <Text
+                    style={[
+                      styles.themeSegmentText,
+                      { color: isSelected ? colors.primary : colors.textSecondary },
+                      isSelected && { fontWeight: '700' },
+                    ]}
+                  >
+                    {m === 'light' ? '☀️ Light' : m === 'dark' ? '🌙 Dark' : '⚙️ System'}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        </View>
+      </View>
+
+      {/* Account Security */}
+      <View style={styles.section}>
+        <Text style={[styles.sectionTitle, { color: colors.textSecondary }]}>
+          Account & Security
+        </Text>
+
+        <TouchableOpacity
+          style={[
+            styles.settingItem,
+            { backgroundColor: colors.card, borderColor: colors.border },
+          ]}
+          onPress={handleChangePassword}
+          activeOpacity={0.7}
+        >
+          <View style={[styles.settingIcon, { backgroundColor: colors.surfaceSecondary }]}>
+            <Text style={{ fontSize: 20 }}>🔐</Text>
+          </View>
+          <View style={styles.settingContent}>
+            <Text style={[styles.settingTitle, { color: colors.text }]}>Reset Password</Text>
+            <Text style={[styles.settingSubtitle, { color: colors.textSecondary }]}>
+              Send password reset email to {user?.email}
+            </Text>
+          </View>
+          <Text style={[styles.arrow, { color: colors.primary }]}>›</Text>
+        </TouchableOpacity>
+      </View>
+
+      {/* About & Support */}
+      <View style={styles.section}>
+        <Text style={[styles.sectionTitle, { color: colors.textSecondary }]}>About App</Text>
+
+        <TouchableOpacity
+          style={[
+            styles.settingItem,
+            { backgroundColor: colors.card, borderColor: colors.border },
+          ]}
+          onPress={handleAboutApp}
+          activeOpacity={0.7}
+        >
+          <View style={[styles.settingIcon, { backgroundColor: colors.surfaceSecondary }]}>
+            <Text style={{ fontSize: 20 }}>ℹ️</Text>
+          </View>
+          <View style={styles.settingContent}>
+            <Text style={[styles.settingTitle, { color: colors.text }]}>About Credit Ledger</Text>
+            <Text style={[styles.settingSubtitle, { color: colors.textSecondary }]}>
+              Version 1.2.0 &bull; Release Notes & Features
+            </Text>
+          </View>
+          <Text style={[styles.arrow, { color: colors.primary }]}>›</Text>
+        </TouchableOpacity>
+      </View>
+
+      {/* Logout Button */}
+      <TouchableOpacity
+        style={[
+          styles.logoutButton,
+          {
+            backgroundColor: colors.dangerBg,
+            borderColor: colors.dangerBorder,
+          },
+        ]}
+        onPress={handleLogout}
+      >
+        <Text style={styles.logoutIcon}>🚪</Text>
+        <Text style={[styles.logoutText, { color: colors.danger }]}>Sign Out of Account</Text>
+      </TouchableOpacity>
+
+      <View style={styles.spacing} />
+
+      {/* Edit Business Profile Modal */}
+      <Modal visible={showProfileModal} transparent animationType="slide">
+        <View style={[styles.modalOverlay, { backgroundColor: colors.modalOverlay }]}>
+          <View style={[styles.modalContent, { backgroundColor: colors.surface }]}>
+            <Text style={[styles.modalTitle, { color: colors.text }]}>
+              Edit Business Profile
+            </Text>
+            <Text style={[styles.modalSubtitle, { color: colors.textSecondary }]}>
+              These details appear on your printed invoices, PDF statements, and WhatsApp reminders.
+            </Text>
+
+            <ScrollView showsVerticalScrollIndicator={false} style={{ maxHeight: 380 }}>
+              <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>Business / Store Name *</Text>
+              <TextInput
+                style={[
+                  styles.input,
+                  { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
+                ]}
+                placeholder="e.g. Bismillah General Store"
+                value={profileForm.businessName}
+                onChangeText={(text) => setProfileForm({ ...profileForm, businessName: text })}
+                placeholderTextColor="#999"
+              />
+
+              <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>Proprietor / Owner Name</Text>
+              <TextInput
+                style={[
+                  styles.input,
+                  { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
+                ]}
+                placeholder="e.g. Sadik"
+                value={profileForm.ownerName}
+                onChangeText={(text) => setProfileForm({ ...profileForm, ownerName: text })}
+                placeholderTextColor="#999"
+              />
+
+              <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>Business Phone</Text>
+              <TextInput
+                style={[
+                  styles.input,
+                  { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
+                ]}
+                placeholder="e.g. 9876543210"
+                keyboardType="phone-pad"
+                value={profileForm.phone}
+                onChangeText={(text) => setProfileForm({ ...profileForm, phone: text })}
+                placeholderTextColor="#999"
+              />
+
+              <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>Store / Business Address</Text>
+              <TextInput
+                style={[
+                  styles.input,
+                  { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
+                ]}
+                placeholder="e.g. Shop #12, Market Road"
+                value={profileForm.address}
+                onChangeText={(text) => setProfileForm({ ...profileForm, address: text })}
+                placeholderTextColor="#999"
+              />
+
+              <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>UPI ID for Payments</Text>
+              <TextInput
+                style={[
+                  styles.input,
+                  { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
+                ]}
+                placeholder="e.g. business@upi"
+                value={profileForm.upiId}
+                onChangeText={(text) => setProfileForm({ ...profileForm, upiId: text })}
+                placeholderTextColor="#999"
+              />
+
+              <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>GST Number (Optional)</Text>
+              <TextInput
+                style={[
+                  styles.input,
+                  { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
+                ]}
+                placeholder="e.g. 29ABCDE1234F1Z5"
+                value={profileForm.gstNumber}
+                onChangeText={(text) => setProfileForm({ ...profileForm, gstNumber: text })}
+                placeholderTextColor="#999"
+              />
+            </ScrollView>
+
+            <View style={styles.buttonGroup}>
+              <TouchableOpacity
+                style={[styles.cancelButton, { backgroundColor: colors.surfaceSecondary }]}
+                onPress={() => setShowProfileModal(false)}
+              >
+                <Text style={[styles.cancelButtonText, { color: colors.text }]}>Cancel</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[
+                  styles.submitButton,
+                  { backgroundColor: colors.primary },
+                  savingProfile && { opacity: 0.6 },
+                ]}
+                onPress={handleSaveProfile}
+                disabled={savingProfile}
+              >
+                <Text style={styles.submitButtonText}>
+                  {savingProfile ? 'Saving...' : 'Save Profile'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+    </ScrollView>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+  },
+  profileSection: {
+    alignItems: 'center',
+    paddingVertical: 24,
+    marginBottom: 16,
+    borderBottomWidth: 1,
+  },
+  avatarContainer: {
+    width: 80,
+    height: 80,
+    borderRadius: 40,
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginBottom: 12,
+  },
+  avatar: {
+    fontSize: 40,
+  },
+  businessTitle: {
+    fontSize: 20,
+    fontWeight: 'bold',
+    marginBottom: 4,
+  },
+  email: {
+    fontSize: 14,
+    marginBottom: 4,
+  },
+  ownerName: {
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  section: {
+    paddingHorizontal: 16,
+    marginBottom: 20,
+  },
+  sectionTitle: {
+    fontSize: 12,
+    fontWeight: 'bold',
+    marginBottom: 8,
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+  },
+  settingItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 14,
+    paddingVertical: 14,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  settingIcon: {
+    width: 42,
+    height: 42,
+    borderRadius: 8,
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginRight: 12,
+  },
+  settingContent: {
+    flex: 1,
+  },
+  settingTitle: {
+    fontSize: 15,
+    fontWeight: '600',
+    marginBottom: 2,
+  },
+  settingSubtitle: {
+    fontSize: 12,
+  },
+  arrow: {
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  themeCard: {
+    padding: 14,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  themeSegmentContainer: {
+    flexDirection: 'row',
+    borderRadius: 8,
+    padding: 3,
+  },
+  themeSegmentBtn: {
+    flex: 1,
+    paddingVertical: 8,
+    borderRadius: 6,
+    alignItems: 'center',
+  },
+  themeSegmentText: {
+    fontSize: 12,
+  },
+  logoutButton: {
+    marginHorizontal: 16,
+    marginVertical: 16,
+    paddingVertical: 14,
+    borderRadius: 10,
+    borderWidth: 1.5,
+    flexDirection: 'row',
+    justifyContent: 'center',
+    alignItems: 'center',
+    gap: 8,
+  },
+  logoutIcon: {
+    fontSize: 18,
+  },
+  logoutText: {
+    fontSize: 15,
+    fontWeight: '600',
+  },
+  spacing: {
+    height: 30,
+  },
+  modalOverlay: {
+    flex: 1,
+    justifyContent: 'flex-end',
+  },
+  modalContent: {
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    padding: 20,
+    paddingBottom: 30,
+  },
+  modalTitle: {
+    fontSize: 18,
+    fontWeight: 'bold',
+    marginBottom: 4,
+  },
+  modalSubtitle: {
+    fontSize: 12,
+    marginBottom: 16,
+  },
+  fieldLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+    marginBottom: 4,
+  },
+  input: {
+    borderWidth: 1,
+    padding: 12,
+    marginBottom: 12,
+    borderRadius: 8,
+    fontSize: 14,
+  },
+  buttonGroup: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 16,
+  },
+  cancelButton: {
+    flex: 1,
+    paddingVertical: 12,
+    borderRadius: 8,
+    alignItems: 'center',
+  },
+  cancelButtonText: {
+    fontWeight: '600',
+    fontSize: 14,
+  },
+  submitButton: {
+    flex: 1,
+    paddingVertical: 12,
+    borderRadius: 8,
+    alignItems: 'center',
+  },
+  submitButtonText: {
+    color: '#fff',
+    fontWeight: '600',
+    fontSize: 14,
+  },
+});

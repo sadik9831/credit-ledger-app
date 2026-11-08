@@ -1,0 +1,102 @@
+import React, { createContext, useContext, useState, useEffect } from 'react';
+import { db } from '../firebaseConfig';
+import { doc, setDoc, onSnapshot } from 'firebase/firestore';
+import { AuthContext } from './AuthContext';
+
+export interface BusinessProfile {
+  businessName: string;
+  ownerName: string;
+  phone: string;
+  address: string;
+  upiId: string;
+  gstNumber: string;
+  currencySymbol: string;
+}
+
+const defaultProfile: BusinessProfile = {
+  businessName: 'My Business',
+  ownerName: '',
+  phone: '',
+  address: '',
+  upiId: '',
+  gstNumber: '',
+  currencySymbol: '₹',
+};
+
+interface BusinessContextType {
+  profile: BusinessProfile;
+  loading: boolean;
+  updateProfile: (updates: Partial<BusinessProfile>) => Promise<void>;
+}
+
+const BusinessContext = createContext<BusinessContextType>({
+  profile: defaultProfile,
+  loading: false,
+  updateProfile: async () => {},
+});
+
+export function BusinessProvider({ children }: { children: React.ReactNode }) {
+  const { user } = useContext(AuthContext);
+  const [profile, setProfile] = useState<BusinessProfile>(defaultProfile);
+  const [loading, setLoading] = useState(Boolean(user));
+
+  useEffect(() => {
+    if (!user) return;
+
+    const docRef = doc(db, 'user_profiles', user.uid);
+    const unsubscribe = onSnapshot(
+      docRef,
+      (docSnap) => {
+        if (docSnap.exists()) {
+          const data = docSnap.data() as Partial<BusinessProfile>;
+          setProfile({
+            ...defaultProfile,
+            ...data,
+          });
+        } else {
+          // Try fallback default using user email prefix
+          const defaultName = user.email ? `${user.email.split('@')[0]}'s Business` : 'My Business';
+          setProfile({
+            ...defaultProfile,
+            businessName: defaultName,
+            ownerName: user.displayName || '',
+          });
+        }
+        setLoading(false);
+      },
+      (error) => {
+        console.warn('Could not load user profile from Firestore:', error);
+        setLoading(false);
+      }
+    );
+
+    return unsubscribe;
+  }, [user]);
+
+  const activeProfile = user ? profile : defaultProfile;
+
+  const updateProfile = async (updates: Partial<BusinessProfile>) => {
+    const updated = { ...activeProfile, ...updates };
+    setProfile(updated);
+
+    if (user) {
+      try {
+        const docRef = doc(db, 'user_profiles', user.uid);
+        await setDoc(docRef, updated, { merge: true });
+      } catch (error) {
+        console.error('Error saving business profile to Firestore:', error);
+        throw error;
+      }
+    }
+  };
+
+  return (
+    <BusinessContext.Provider value={{ profile: activeProfile, loading, updateProfile }}>
+      {children}
+    </BusinessContext.Provider>
+  );
+}
+
+export function useBusiness() {
+  return useContext(BusinessContext);
+}

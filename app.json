@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "credit-ledger-app",
+    "name": "Credit Ledger",
     "slug": "credit-ledger-app",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -8,19 +8,24 @@
     "scheme": "creditledgerapp",
     "userInterfaceStyle": "automatic",
     "ios": {
-      "icon": "./assets/expo.icon"
+      "bundleIdentifier": "com.creditledger.app",
+      "supportsTablet": true
     },
     "android": {
+      "package": "com.creditledger.app",
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",
         "foregroundImage": "./assets/images/android-icon-foreground.png",
         "backgroundImage": "./assets/images/android-icon-background.png",
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
       },
-      "predictiveBackGestureEnabled": false
+      "predictiveBackGestureEnabled": false,
+      "permissions": [
+        "android.permission.RECORD_AUDIO"
+      ]
     },
     "web": {
-      "output": "server",
+      "output": "static",
       "favicon": "./assets/images/favicon.png"
     },
     "plugins": [
@@ -32,11 +37,30 @@
           "image": "./assets/images/splash-icon.png",
           "imageWidth": 76
         }
+      ],
+      "expo-sharing",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "The app accesses your photos to let you attach bill and receipt images.",
+          "cameraPermission": "The app accesses your camera to let you take photos of bills and receipts."
+        }
       ]
     ],
     "experiments": {
       "typedRoutes": true,
       "reactCompiler": true
-    }
+    },
+    "extra": {
+      "router": {
+        "asyncRoutes": {
+          "web": true
+        }
+      },
+      "eas": {
+        "projectId": "e8715503-199d-4411-82a8-e0c5a0f8c350"
+      }
+    },
+    "owner": "sadik07"
   }
 }

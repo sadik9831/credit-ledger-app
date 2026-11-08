@@ -1,0 +1,1114 @@
+import React, { useState, useEffect } from 'react';
+import {
+  View,
+  Text,
+  StyleSheet,
+  Modal,
+  TextInput,
+  TouchableOpacity,
+  ScrollView,
+  Alert,
+  Platform,
+  KeyboardAvoidingView,
+} from 'react-native';
+import * as Print from 'expo-print';
+import * as Sharing from 'expo-sharing';
+import * as WebBrowser from 'expo-web-browser';
+import { db } from '../firebaseConfig';
+import { collection, addDoc } from 'firebase/firestore';
+import { useBusiness } from '../context/BusinessContext';
+import { useTheme } from '../context/ThemeContext';
+import { formatDate } from '../utils/dateFilters';
+
+export interface InvoiceItem {
+  id: string;
+  name: string;
+  quantity: string;
+  price: string;
+}
+
+export interface CustomerOption {
+  id: string;
+  name: string;
+  phone?: string;
+  place?: string;
+}
+
+interface InvoiceModalProps {
+  visible: boolean;
+  onClose: () => void;
+  customers?: CustomerOption[];
+  userId?: string;
+  initialCustomer?: CustomerOption;
+}
+
+/**
+ * Calculates Indian Financial Year string (e.g. "2026-27")
+ * In India, FY starts April 1 and ends March 31.
+ */
+export function getFinancialYearString(date = new Date()): string {
+  const month = date.getMonth(); // 0-indexed: Jan=0, Mar=2, Apr=3
+  const fullYear = date.getFullYear();
+  const startYear = month >= 3 ? fullYear : fullYear - 1;
+  const endYearShort = String(startYear + 1).slice(-2);
+  return `${startYear}-${endYearShort}`;
+}
+
+export function getTodayISODate(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function InvoiceGeneratorModal({
+  visible,
+  onClose,
+  customers = [],
+  userId,
+  initialCustomer,
+}: InvoiceModalProps) {
+  const { profile } = useBusiness();
+  const { colors, isDark } = useTheme();
+
+  const [customerName, setCustomerName] = useState('');
+  const [customerPhone, setCustomerPhone] = useState('');
+  const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
+
+  // Requirement 3: Standard format like INV/2026-27/001 & editable invoice date
+  const [invoiceNumber, setInvoiceNumber] = useState('');
+  const [invoiceDate, setInvoiceDate] = useState(getTodayISODate());
+
+  // Requirement 4: Searchable scroll-down customer dropdown
+  const [customerSearch, setCustomerSearch] = useState('');
+  const [isCustomerDropdownOpen, setIsCustomerDropdownOpen] = useState(false);
+
+  const [items, setItems] = useState<InvoiceItem[]>([
+    { id: '1', name: '', quantity: '1', price: '' },
+  ]);
+  const [discount, setDiscount] = useState('');
+  const [taxPercent, setTaxPercent] = useState('');
+  const [notes, setNotes] = useState('Payment is due within 15 days. Thank you for your business!');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (!visible) return;
+
+    const timer = setTimeout(() => {
+      const fy = getFinancialYearString();
+      const randSeq = String(Math.floor(100 + Math.random() * 900));
+      // Standard Indian invoice format: INV/2026-27/101
+      setInvoiceNumber(`INV/${fy}/${randSeq}`);
+      setInvoiceDate(getTodayISODate());
+
+      if (initialCustomer) {
+        setCustomerName(initialCustomer.name);
+        setCustomerPhone(initialCustomer.phone || '');
+        setSelectedCustomerId(initialCustomer.id);
+        setIsCustomerDropdownOpen(false);
+      } else {
+        setCustomerName('');
+        setCustomerPhone('');
+        setSelectedCustomerId(null);
+        setIsCustomerDropdownOpen(false);
+      }
+
+      setCustomerSearch('');
+      setItems([{ id: '1', name: '', quantity: '1', price: '' }]);
+      setDiscount('');
+      setTaxPercent('');
+    }, 0);
+
+    return () => clearTimeout(timer);
+  }, [visible, initialCustomer]);
+
+  const handleSelectCustomer = (c: CustomerOption) => {
+    setCustomerName(c.name);
+    setCustomerPhone(c.phone || '');
+    setSelectedCustomerId(c.id);
+    setIsCustomerDropdownOpen(false);
+  };
+
+  const handleClearSelectedCustomer = () => {
+    setSelectedCustomerId(null);
+    setCustomerName('');
+    setCustomerPhone('');
+  };
+
+  const addItem = () => {
+    setItems((prev) => [
+      ...prev,
+      { id: Date.now().toString(), name: '', quantity: '1', price: '' },
+    ]);
+  };
+
+  const removeItem = (id: string) => {
+    if (items.length <= 1) return;
+    setItems((prev) => prev.filter((item) => item.id !== id));
+  };
+
+  const updateItem = (id: string, field: keyof InvoiceItem, value: string) => {
+    setItems((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, [field]: value } : item))
+    );
+  };
+
+  const calculateSubtotal = () => {
+    return items.reduce((acc, item) => {
+      const q = parseFloat(item.quantity) || 0;
+      const p = parseFloat(item.price) || 0;
+      return acc + q * p;
+    }, 0);
+  };
+
+  const subtotal = calculateSubtotal();
+  const tax = (subtotal * (parseFloat(taxPercent) || 0)) / 100;
+  const discountVal = parseFloat(discount) || 0;
+  const grandTotal = Math.max(0, subtotal + tax - discountVal);
+
+  // Filter customers for dropdown search
+  const filteredCustomers = customers.filter((c) => {
+    if (!customerSearch.trim()) return true;
+    const q = customerSearch.toLowerCase().trim();
+    return (
+      c.name.toLowerCase().includes(q) ||
+      (c.phone && c.phone.toLowerCase().includes(q)) ||
+      (c.place && c.place.toLowerCase().includes(q))
+    );
+  });
+
+  const selectedCustomerObj = customers.find((c) => c.id === selectedCustomerId) || initialCustomer;
+
+  /**
+   * Requirement 1: Primary action ONLY stores the data in Firestore (no forced download).
+   */
+  const handleSaveInvoice = async (alsoPrint = false) => {
+    if (!customerName.trim()) {
+      Alert.alert('Required', 'Please enter or select a customer name');
+      return;
+    }
+
+    if (!invoiceNumber.trim()) {
+      Alert.alert('Required', 'Please enter an invoice number');
+      return;
+    }
+
+    const validItems = items.filter((i) => i.name.trim() && (parseFloat(i.price) || 0) > 0);
+    if (validItems.length === 0) {
+      Alert.alert('Required', 'Please add at least one item with a valid price.');
+      return;
+    }
+
+    setIsSubmitting(true);
+
+    try {
+      let resolvedCustomerId = selectedCustomerId;
+
+      // If customer wasn't picked from list, resolve or auto-create customer document in Firestore
+      if (!resolvedCustomerId && userId && customerName.trim()) {
+        const existing = customers.find(
+          (c) => c.name.toLowerCase().trim() === customerName.toLowerCase().trim()
+        );
+        if (existing) {
+          resolvedCustomerId = existing.id;
+        } else {
+          const newDoc = await addDoc(collection(db, 'customers'), {
+            userId,
+            name: customerName.trim(),
+            phone: customerPhone.trim(),
+            place: '',
+            createdAt: new Date(),
+          });
+          resolvedCustomerId = newDoc.id;
+        }
+      }
+
+      const lineItemsData = validItems.map((item) => {
+        const q = parseFloat(item.quantity) || 1;
+        const p = parseFloat(item.price) || 0;
+        return {
+          name: item.name.trim(),
+          quantity: q,
+          price: p,
+          total: q * p,
+        };
+      });
+
+      const parsedDate = invoiceDate.trim() ? new Date(invoiceDate.trim()) : new Date();
+      const finalDate = isNaN(parsedDate.getTime()) ? new Date() : parsedDate;
+
+      // Store in transactions collection
+      if (userId && resolvedCustomerId) {
+        await addDoc(collection(db, 'transactions'), {
+          customerId: resolvedCustomerId,
+          userId,
+          type: 'credit',
+          amount: grandTotal,
+          description: `Invoice ${invoiceNumber}${
+            validItems.length > 0 ? ` (${validItems.map((i) => i.name.trim()).join(', ')})` : ''
+          }`,
+          invoiceNo: invoiceNumber.trim(),
+          invoiceDate: invoiceDate.trim() || getTodayISODate(),
+          items: lineItemsData,
+          subtotal,
+          tax,
+          taxPercent: parseFloat(taxPercent) || 0,
+          discount: discountVal,
+          grandTotal,
+          notes: notes.trim(),
+          customerName: customerName.trim(),
+          customerPhone: customerPhone.trim(),
+          date: finalDate,
+          createdAt: new Date(),
+        });
+      }
+
+      // If optional print was explicitly tapped
+      if (alsoPrint) {
+        await printInvoicePDF(validItems);
+      }
+
+      Alert.alert(
+        'Invoice Saved! ✅',
+        `Invoice ${invoiceNumber} stored successfully!\nAmount ₹${grandTotal.toLocaleString('en-IN')} recorded in ledger.`,
+        [{ text: 'OK', onPress: onClose }]
+      );
+    } catch (error) {
+      console.error('Invoice save error:', error);
+      Alert.alert('Error', 'Failed to store invoice. Please try again.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const printInvoicePDF = async (validItems: InvoiceItem[]) => {
+    try {
+      const itemsHtml = validItems
+        .map((item, idx) => {
+          const q = parseFloat(item.quantity) || 1;
+          const p = parseFloat(item.price) || 0;
+          const total = q * p;
+          return `
+            <tr>
+              <td style="padding: 10px; border-bottom: 1px solid #E2E8F0; text-align: center;">${idx + 1}</td>
+              <td style="padding: 10px; border-bottom: 1px solid #E2E8F0;">
+                <strong>${item.name}</strong>
+              </td>
+              <td style="padding: 10px; border-bottom: 1px solid #E2E8F0; text-align: center;">${q}</td>
+              <td style="padding: 10px; border-bottom: 1px solid #E2E8F0; text-align: right;">₹${p.toLocaleString('en-IN')}</td>
+              <td style="padding: 10px; border-bottom: 1px solid #E2E8F0; text-align: right; font-weight: bold;">₹${total.toLocaleString('en-IN')}</td>
+            </tr>
+          `;
+        })
+        .join('');
+
+      const html = `
+        <!DOCTYPE html>
+        <html>
+          <head>
+            <meta charset="utf-8" />
+            <title>Invoice - ${invoiceNumber}</title>
+            <style>
+              body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #1E293B; padding: 24px; margin: 0; background-color: #ffffff; }
+              .header { display: flex; justify-content: space-between; border-bottom: 3px solid #1E40AF; padding-bottom: 16px; margin-bottom: 24px; }
+              .biz-name { font-size: 26px; font-weight: 800; color: #1E40AF; margin: 0; }
+              .biz-sub { font-size: 13px; color: #64748B; margin: 3px 0; }
+              .inv-title { font-size: 26px; font-weight: 800; color: #0F172A; text-align: right; margin: 0; }
+              .inv-meta { text-align: right; font-size: 13px; color: #64748B; margin: 3px 0; }
+              .details-grid { display: flex; gap: 20px; margin-bottom: 24px; }
+              .box { flex: 1; background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 8px; padding: 14px; }
+              .box-title { font-size: 11px; text-transform: uppercase; font-weight: 700; color: #64748B; margin-bottom: 6px; }
+              table { width: 100%; border-collapse: collapse; margin-bottom: 20px; }
+              th { background-color: #1E40AF; color: white; padding: 10px; text-align: left; font-size: 13px; }
+              .totals-table { width: 320px; margin-left: auto; margin-bottom: 30px; font-size: 14px; }
+              .totals-table td { padding: 8px; }
+              .grand-total { font-size: 18px; font-weight: 800; color: #1E40AF; border-top: 2px solid #1E40AF; }
+              .footer { border-top: 1px solid #E2E8F0; padding-top: 16px; font-size: 12px; color: #64748B; text-align: center; }
+            </style>
+          </head>
+          <body>
+            <div class="header">
+              <div>
+                <h1 class="biz-name">💰 ${profile.businessName || 'Credit Ledger'}</h1>
+                ${profile.ownerName ? `<p class="biz-sub">Proprietor: ${profile.ownerName}</p>` : ''}
+                ${profile.phone ? `<p class="biz-sub">Phone: ${profile.phone}</p>` : ''}
+                ${profile.address ? `<p class="biz-sub">${profile.address}</p>` : ''}
+                ${profile.gstNumber ? `<p class="biz-sub">GST: ${profile.gstNumber}</p>` : ''}
+              </div>
+              <div>
+                <h2 class="inv-title">TAX INVOICE</h2>
+                <p class="inv-meta"><strong>Invoice No:</strong> ${invoiceNumber}</p>
+                <p class="inv-meta"><strong>Date:</strong> ${invoiceDate || formatDate(new Date())}</p>
+              </div>
+            </div>
+
+            <div class="details-grid">
+              <div class="box">
+                <div class="box-title">Billed To (Customer)</div>
+                <div style="font-size: 16px; font-weight: 700; color: #0F172A;">${customerName}</div>
+                <div style="font-size: 13px; color: #64748B; margin-top: 4px;">Phone: ${customerPhone || '—'}</div>
+              </div>
+
+              ${
+                profile.upiId
+                  ? `
+                <div class="box" style="border-left: 4px solid #10B981;">
+                  <div class="box-title">Payment Options</div>
+                  <div style="font-size: 14px; font-weight: 600; color: #10B981;">Pay via UPI</div>
+                  <div style="font-size: 13px; font-weight: bold; color: #0F172A; margin-top: 4px;">${profile.upiId}</div>
+                  <div style="font-size: 11px; color: #64748B; margin-top: 2px;">Scan & pay via GPay / PhonePe / Paytm</div>
+                </div>
+              `
+                  : ''
+              }
+            </div>
+
+            <table>
+              <thead>
+                <tr>
+                  <th style="width: 40px; text-align: center;">#</th>
+                  <th>Item Description</th>
+                  <th style="width: 60px; text-align: center;">Qty</th>
+                  <th style="width: 100px; text-align: right;">Unit Price</th>
+                  <th style="width: 120px; text-align: right;">Amount</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${itemsHtml}
+              </tbody>
+            </table>
+
+            <table class="totals-table">
+              <tr>
+                <td style="color: #64748B;">Subtotal:</td>
+                <td style="text-align: right; font-weight: 600;">₹${subtotal.toLocaleString('en-IN')}</td>
+              </tr>
+              ${
+                tax > 0
+                  ? `
+                <tr>
+                  <td style="color: #64748B;">Tax (${taxPercent}%):</td>
+                  <td style="text-align: right; font-weight: 600;">+ ₹${tax.toLocaleString('en-IN')}</td>
+                </tr>
+              `
+                  : ''
+              }
+              ${
+                discountVal > 0
+                  ? `
+                <tr>
+                  <td style="color: #64748B;">Discount:</td>
+                  <td style="text-align: right; font-weight: 600; color: #EF4444;">- ₹${discountVal.toLocaleString('en-IN')}</td>
+                </tr>
+              `
+                  : ''
+              }
+              <tr class="grand-total">
+                <td>Grand Total:</td>
+                <td style="text-align: right;">₹${grandTotal.toLocaleString('en-IN')}</td>
+              </tr>
+            </table>
+
+            ${notes ? `<div style="margin-bottom: 24px; padding: 12px; background: #F8FAFC; border-radius: 6px; font-size: 12px; color: #64748B;"><strong>Terms & Notes:</strong> ${notes}</div>` : ''}
+
+            <div class="footer">
+              <p>Thank you for choosing ${profile.businessName || 'our business'}! We appreciate your loyalty.</p>
+            </div>
+          </body>
+        </html>
+      `;
+
+      if (Platform.OS === 'web') {
+        await Print.printAsync({ html });
+      } else {
+        const { uri } = await Print.printToFileAsync({ html });
+        if (await Sharing.isAvailableAsync()) {
+          await Sharing.shareAsync(uri, {
+            UTI: '.pdf',
+            mimeType: 'application/pdf',
+            dialogTitle: `Invoice ${invoiceNumber}`,
+          });
+        } else {
+          await Print.printAsync({ html });
+        }
+      }
+    } catch (e) {
+      console.warn('PDF printing error:', e);
+    }
+  };
+
+  const openExternalInvoicing = async () => {
+    try {
+      await WebBrowser.openBrowserAsync('https://bismillah.free.nf/?i=1');
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  return (
+    <Modal visible={visible} transparent animationType="slide">
+      <KeyboardAvoidingView
+        style={[styles.modalOverlay, { backgroundColor: colors.modalOverlay }]}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
+        <View style={[styles.modalContent, { backgroundColor: colors.surface }]}>
+          {/* Header */}
+          <View style={[styles.modalHeader, { borderBottomColor: colors.border }]}>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.modalTitle, { color: colors.text }]}>🧾 Create & Save Invoice</Text>
+              <Text style={[styles.modalSub, { color: colors.textSecondary }]}>
+                Stores itemized bill directly in customer ledger
+              </Text>
+            </View>
+            <TouchableOpacity onPress={onClose} style={styles.closeBtn}>
+              <Text style={{ fontSize: 22, color: colors.textSecondary }}>✕</Text>
+            </TouchableOpacity>
+          </View>
+
+          <ScrollView
+            style={styles.scrollBody}
+            showsVerticalScrollIndicator={false}
+            nestedScrollEnabled
+          >
+            {/* Requirement 3: Editable Invoice Number and Editable Invoice Date */}
+            <View style={styles.row}>
+              <View style={[styles.fieldGroup, { flex: 1.2, marginRight: 8 }]}>
+                <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>Invoice No. *</Text>
+                <TextInput
+                  style={[
+                    styles.input,
+                    {
+                      backgroundColor: colors.inputBg,
+                      borderColor: colors.primaryLight,
+                      color: colors.text,
+                      fontWeight: '700',
+                    },
+                  ]}
+                  placeholder="e.g. INV/2026-27/001"
+                  value={invoiceNumber}
+                  onChangeText={setInvoiceNumber}
+                  placeholderTextColor="#999"
+                />
+              </View>
+
+              <View style={[styles.fieldGroup, { flex: 1 }]}>
+                <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>Invoice Date *</Text>
+                <TextInput
+                  style={[
+                    styles.input,
+                    { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
+                  ]}
+                  placeholder="YYYY-MM-DD"
+                  value={invoiceDate}
+                  onChangeText={setInvoiceDate}
+                  placeholderTextColor="#999"
+                />
+              </View>
+            </View>
+
+            {/* Requirement 4: Quick Select Customer with scroll down and search bar */}
+            {customers.length > 0 && (
+              <View style={[styles.customerSelectContainer, { borderColor: colors.border }]}>
+                {selectedCustomerId ? (
+                  <View style={[styles.selectedCustomerCard, { backgroundColor: colors.surfaceSecondary }]}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={[styles.selectedCustomerLabel, { color: colors.textSecondary }]}>
+                        Selected Customer:
+                      </Text>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                        <Text style={[styles.selectedCustomerName, { color: colors.primary }]}>
+                          {customerName}
+                        </Text>
+                        {selectedCustomerObj?.place ? (
+                          <Text style={[styles.selectedCustomerPlace, { color: colors.textSecondary }]}>
+                            (📍 {selectedCustomerObj.place})
+                          </Text>
+                        ) : null}
+                      </View>
+                      {customerPhone ? (
+                        <Text style={[styles.selectedCustomerPhone, { color: colors.textSecondary }]}>
+                          📞 {customerPhone}
+                        </Text>
+                      ) : null}
+                    </View>
+
+                    <TouchableOpacity
+                      style={[styles.changeCustomerBtn, { borderColor: colors.border }]}
+                      onPress={() => setIsCustomerDropdownOpen(!isCustomerDropdownOpen)}
+                    >
+                      <Text style={[styles.changeCustomerBtnText, { color: colors.primary }]}>
+                        {isCustomerDropdownOpen ? '▲ Close' : '▼ Change'}
+                      </Text>
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      style={styles.clearCustomerBtn}
+                      onPress={handleClearSelectedCustomer}
+                    >
+                      <Text style={{ color: colors.danger, fontWeight: '700', fontSize: 13 }}>✕</Text>
+                    </TouchableOpacity>
+                  </View>
+                ) : (
+                  <TouchableOpacity
+                    style={[
+                      styles.openDropdownBtn,
+                      { backgroundColor: colors.surfaceSecondary, borderColor: colors.border },
+                    ]}
+                    onPress={() => setIsCustomerDropdownOpen(!isCustomerDropdownOpen)}
+                  >
+                    <Text style={[styles.openDropdownBtnText, { color: colors.text }]}>
+                      👤 Select Customer from Directory ({customers.length})
+                    </Text>
+                    <Text style={{ fontSize: 14, color: colors.primary, fontWeight: '700' }}>
+                      {isCustomerDropdownOpen ? '▲' : '▼'}
+                    </Text>
+                  </TouchableOpacity>
+                )}
+
+                {/* Dropdown with search bar and vertical scroll down */}
+                {isCustomerDropdownOpen && (
+                  <View style={[styles.dropdownBox, { backgroundColor: colors.card, borderColor: colors.border }]}>
+                    <TextInput
+                      style={[
+                        styles.dropdownSearchInput,
+                        {
+                          backgroundColor: colors.inputBg,
+                          borderColor: colors.border,
+                          color: colors.text,
+                        },
+                      ]}
+                      placeholder="🔍 Search customer by name, village, or phone..."
+                      value={customerSearch}
+                      onChangeText={setCustomerSearch}
+                      placeholderTextColor="#999"
+                      autoFocus
+                    />
+
+                    <ScrollView
+                      style={styles.dropdownScrollView}
+                      nestedScrollEnabled
+                      showsVerticalScrollIndicator
+                    >
+                      {filteredCustomers.length === 0 ? (
+                        <View style={styles.dropdownEmptyState}>
+                          <Text style={[styles.dropdownEmptyText, { color: colors.textSecondary }]}>
+                            No matching customers found. You can type details manually below.
+                          </Text>
+                        </View>
+                      ) : (
+                        filteredCustomers.map((c) => {
+                          const isSelected = selectedCustomerId === c.id;
+                          return (
+                            <TouchableOpacity
+                              key={c.id}
+                              style={[
+                                styles.dropdownItemRow,
+                                { borderBottomColor: colors.border },
+                                isSelected && { backgroundColor: isDark ? '#1E3A5F' : '#EFF6FF' },
+                              ]}
+                              onPress={() => handleSelectCustomer(c)}
+                            >
+                              <View style={{ flex: 1 }}>
+                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                                  <Text style={[styles.dropdownItemName, { color: colors.text }]}>
+                                    {c.name}
+                                  </Text>
+                                  {c.place ? (
+                                    <Text style={[styles.dropdownItemPlace, { color: colors.textSecondary }]}>
+                                      📍 {c.place}
+                                    </Text>
+                                  ) : null}
+                                </View>
+                                {c.phone ? (
+                                  <Text style={[styles.dropdownItemPhone, { color: colors.textSecondary }]}>
+                                    {c.phone}
+                                  </Text>
+                                ) : null}
+                              </View>
+                              {isSelected && (
+                                <Text style={{ color: colors.primary, fontWeight: 'bold' }}>✓</Text>
+                              )}
+                            </TouchableOpacity>
+                          );
+                        })
+                      )}
+                    </ScrollView>
+                  </View>
+                )}
+              </View>
+            )}
+
+            {/* Customer Details Inputs */}
+            <View style={styles.row}>
+              <View style={[styles.fieldGroup, { flex: 1, marginRight: 8 }]}>
+                <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>Customer Name *</Text>
+                <TextInput
+                  style={[
+                    styles.input,
+                    { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
+                  ]}
+                  placeholder="e.g. Ramesh Kumar"
+                  value={customerName}
+                  onChangeText={setCustomerName}
+                  placeholderTextColor="#999"
+                />
+              </View>
+              <View style={[styles.fieldGroup, { flex: 1 }]}>
+                <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>Phone Number</Text>
+                <TextInput
+                  style={[
+                    styles.input,
+                    { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
+                  ]}
+                  placeholder="e.g. 9876543210"
+                  keyboardType="phone-pad"
+                  value={customerPhone}
+                  onChangeText={setCustomerPhone}
+                  placeholderTextColor="#999"
+                />
+              </View>
+            </View>
+
+            {/* Line Items */}
+            <View style={styles.sectionDivider} />
+            <View style={styles.itemsHeader}>
+              <Text style={[styles.sectionTitle, { color: colors.text }]}>Itemized Products / Services</Text>
+              <TouchableOpacity onPress={addItem} style={[styles.addItemBtn, { backgroundColor: colors.secondary }]}>
+                <Text style={styles.addItemBtnText}>+ Add Item</Text>
+              </TouchableOpacity>
+            </View>
+
+            {items.map((item, index) => (
+              <View
+                key={item.id}
+                style={[
+                  styles.itemCard,
+                  { backgroundColor: colors.surfaceSecondary, borderColor: colors.border },
+                ]}
+              >
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 6 }}>
+                  <Text style={[styles.itemNumber, { color: colors.textSecondary }]}>
+                    Item #{index + 1}
+                  </Text>
+                  {items.length > 1 && (
+                    <TouchableOpacity onPress={() => removeItem(item.id)}>
+                      <Text style={{ color: colors.danger, fontWeight: 'bold' }}>✕ Remove</Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
+
+                <TextInput
+                  style={[
+                    styles.input,
+                    { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
+                  ]}
+                  placeholder="Product / Item Name (e.g. Basmati Rice 25kg)"
+                  value={item.name}
+                  onChangeText={(val) => updateItem(item.id, 'name', val)}
+                  placeholderTextColor="#999"
+                />
+
+                <View style={styles.row}>
+                  <View style={{ flex: 1, marginRight: 8 }}>
+                    <TextInput
+                      style={[
+                        styles.input,
+                        { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
+                      ]}
+                      placeholder="Qty"
+                      keyboardType="numeric"
+                      value={item.quantity}
+                      onChangeText={(val) => updateItem(item.id, 'quantity', val)}
+                      placeholderTextColor="#999"
+                    />
+                  </View>
+                  <View style={{ flex: 2 }}>
+                    <TextInput
+                      style={[
+                        styles.input,
+                        { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
+                      ]}
+                      placeholder="Unit Price (₹)"
+                      keyboardType="decimal-pad"
+                      value={item.price}
+                      onChangeText={(val) => updateItem(item.id, 'price', val)}
+                      placeholderTextColor="#999"
+                    />
+                  </View>
+                </View>
+              </View>
+            ))}
+
+            {/* Discount and Tax */}
+            <View style={styles.row}>
+              <View style={[styles.fieldGroup, { flex: 1, marginRight: 8 }]}>
+                <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>Discount (₹)</Text>
+                <TextInput
+                  style={[
+                    styles.input,
+                    { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
+                  ]}
+                  placeholder="0"
+                  keyboardType="decimal-pad"
+                  value={discount}
+                  onChangeText={setDiscount}
+                  placeholderTextColor="#999"
+                />
+              </View>
+              <View style={[styles.fieldGroup, { flex: 1 }]}>
+                <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>Tax / GST (%)</Text>
+                <TextInput
+                  style={[
+                    styles.input,
+                    { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
+                  ]}
+                  placeholder="0"
+                  keyboardType="decimal-pad"
+                  value={taxPercent}
+                  onChangeText={setTaxPercent}
+                  placeholderTextColor="#999"
+                />
+              </View>
+            </View>
+
+            {/* Terms & Notes */}
+            <View style={styles.fieldGroup}>
+              <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>Invoice Notes / Terms</Text>
+              <TextInput
+                style={[
+                  styles.input,
+                  { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
+                ]}
+                placeholder="e.g. Payment due within 15 days"
+                value={notes}
+                onChangeText={setNotes}
+                placeholderTextColor="#999"
+              />
+            </View>
+
+            {/* Grand Total Summary Box */}
+            <View
+              style={[
+                styles.totalBox,
+                { backgroundColor: isDark ? '#1E3A5F' : '#EFF6FF', borderColor: colors.primary },
+              ]}
+            >
+              <View>
+                <Text style={[styles.totalLabel, { color: colors.textSecondary }]}>Grand Total:</Text>
+                <Text style={{ fontSize: 11, color: colors.textSecondary }}>
+                  {items.filter((i) => i.name.trim()).length} line item(s) included
+                </Text>
+              </View>
+              <Text style={[styles.totalValue, { color: colors.primary }]}>
+                ₹ {grandTotal.toLocaleString('en-IN')}
+              </Text>
+            </View>
+
+            {/* Optional Print / Web link */}
+            <TouchableOpacity onPress={openExternalInvoicing} style={styles.externalLinkBtn}>
+              <Text style={{ fontSize: 12, color: colors.primary, textAlign: 'center' }}>
+                🌐 Need specialized templates? Open Web Invoicing App ›
+              </Text>
+            </TouchableOpacity>
+
+            <View style={{ height: 24 }} />
+          </ScrollView>
+
+          {/* Action Row - Requirement 1: Primary action stores data without download */}
+          <View style={[styles.actionRow, { borderTopColor: colors.border }]}>
+            <TouchableOpacity
+              style={[styles.cancelBtn, { backgroundColor: colors.surfaceSecondary }]}
+              onPress={onClose}
+              disabled={isSubmitting}
+            >
+              <Text style={[styles.cancelBtnText, { color: colors.text }]}>Cancel</Text>
+            </TouchableOpacity>
+
+            {/* Optional Print Button */}
+            <TouchableOpacity
+              style={[
+                styles.secondaryPrintBtn,
+                { backgroundColor: colors.surfaceSecondary, borderColor: colors.border },
+              ]}
+              onPress={() => handleSaveInvoice(true)}
+              disabled={isSubmitting}
+            >
+              <Text style={[styles.secondaryPrintBtnText, { color: colors.primary }]}>
+                🖨️ Save & Print
+              </Text>
+            </TouchableOpacity>
+
+            {/* Main Primary Action: Store the Data */}
+            <TouchableOpacity
+              style={[
+                styles.generateBtn,
+                { backgroundColor: colors.primary },
+                isSubmitting && { opacity: 0.6 },
+              ]}
+              onPress={() => handleSaveInvoice(false)}
+              disabled={isSubmitting}
+            >
+              <Text style={styles.generateBtnText}>
+                {isSubmitting ? 'Saving...' : '💾 Save Invoice'}
+              </Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </KeyboardAvoidingView>
+    </Modal>
+  );
+}
+
+const styles = StyleSheet.create({
+  modalOverlay: {
+    flex: 1,
+    justifyContent: 'flex-end',
+  },
+  modalContent: {
+    maxHeight: '94%',
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    paddingTop: 16,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 20,
+    paddingBottom: 14,
+    borderBottomWidth: 1,
+  },
+  modalTitle: {
+    fontSize: 18,
+    fontWeight: 'bold',
+  },
+  modalSub: {
+    fontSize: 12,
+    marginTop: 2,
+  },
+  closeBtn: {
+    padding: 6,
+  },
+  scrollBody: {
+    paddingHorizontal: 20,
+    paddingTop: 14,
+  },
+  fieldGroup: {
+    marginBottom: 12,
+  },
+  fieldLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+    marginBottom: 6,
+  },
+  row: {
+    flexDirection: 'row',
+  },
+  input: {
+    borderWidth: 1,
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 14,
+    minHeight: 44,
+    marginBottom: 4,
+  },
+  customerSelectContainer: {
+    marginBottom: 14,
+  },
+  openDropdownBtn: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  openDropdownBtnText: {
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  selectedCustomerCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: 12,
+    borderRadius: 8,
+    gap: 8,
+  },
+  selectedCustomerLabel: {
+    fontSize: 11,
+    fontWeight: '600',
+    marginBottom: 2,
+  },
+  selectedCustomerName: {
+    fontSize: 15,
+    fontWeight: 'bold',
+  },
+  selectedCustomerPlace: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  selectedCustomerPhone: {
+    fontSize: 12,
+    marginTop: 2,
+  },
+  changeCustomerBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 6,
+    borderWidth: 1,
+  },
+  changeCustomerBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  clearCustomerBtn: {
+    padding: 8,
+  },
+  dropdownBox: {
+    borderWidth: 1,
+    borderRadius: 8,
+    marginTop: 6,
+    padding: 8,
+  },
+  dropdownSearchInput: {
+    borderWidth: 1,
+    borderRadius: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    fontSize: 13,
+    marginBottom: 8,
+  },
+  dropdownScrollView: {
+    maxHeight: 180,
+  },
+  dropdownItemRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: 10,
+    paddingHorizontal: 8,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  dropdownItemName: {
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  dropdownItemPlace: {
+    fontSize: 11,
+  },
+  dropdownItemPhone: {
+    fontSize: 12,
+    marginTop: 2,
+  },
+  dropdownEmptyState: {
+    padding: 16,
+    alignItems: 'center',
+  },
+  dropdownEmptyText: {
+    fontSize: 12,
+    textAlign: 'center',
+  },
+  sectionDivider: {
+    height: 1,
+    backgroundColor: '#E2E8F0',
+    marginVertical: 12,
+  },
+  itemsHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 12,
+  },
+  sectionTitle: {
+    fontSize: 15,
+    fontWeight: 'bold',
+  },
+  addItemBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 6,
+  },
+  addItemBtnText: {
+    color: '#fff',
+    fontWeight: '600',
+    fontSize: 12,
+  },
+  itemCard: {
+    padding: 12,
+    borderRadius: 8,
+    borderWidth: 1,
+    marginBottom: 10,
+  },
+  itemNumber: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  totalBox: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    padding: 16,
+    borderRadius: 8,
+    borderWidth: 1.5,
+    marginTop: 10,
+    marginBottom: 14,
+  },
+  totalLabel: {
+    fontSize: 15,
+    fontWeight: '600',
+  },
+  totalValue: {
+    fontSize: 22,
+    fontWeight: 'bold',
+  },
+  externalLinkBtn: {
+    padding: 10,
+    borderRadius: 8,
+    backgroundColor: '#F0F4F8',
+    marginBottom: 10,
+  },
+  actionRow: {
+    flexDirection: 'row',
+    padding: 16,
+    borderTopWidth: 1,
+    gap: 10,
+  },
+  cancelBtn: {
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  cancelBtnText: {
+    fontWeight: '600',
+    fontSize: 13,
+  },
+  secondaryPrintBtn: {
+    paddingVertical: 12,
+    paddingHorizontal: 12,
+    borderRadius: 8,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  secondaryPrintBtnText: {
+    fontWeight: '700',
+    fontSize: 13,
+  },
+  generateBtn: {
+    flex: 1,
+    paddingVertical: 12,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  generateBtnText: {
+    color: '#fff',
+    fontWeight: '700',
+    fontSize: 14,
+  },
+});
