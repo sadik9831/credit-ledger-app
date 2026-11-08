@@ -10,7 +10,7 @@ import {
   ScrollView,
 } from 'react-native';
 import { useState } from 'react';
-import { signInWithEmailAndPassword, createUserWithEmailAndPassword } from 'firebase/auth';
+import { signInWithEmailAndPassword, createUserWithEmailAndPassword, sendPasswordResetEmail } from 'firebase/auth';
 import { auth } from '../firebaseConfig';
 import { router } from 'expo-router';
 import { useTheme } from '../context/ThemeContext';
@@ -39,6 +39,30 @@ export default function LoginScreen() {
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : 'Authentication failed';
       Alert.alert('Authentication Failed', errorMessage);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleForgotPassword = async () => {
+    if (!email.trim()) {
+      Alert.alert(
+        'Email Required',
+        'Please enter your email address in the field above first, then tap "Forgot Password?".'
+      );
+      return;
+    }
+
+    setLoading(true);
+    try {
+      await sendPasswordResetEmail(auth, email.trim());
+      Alert.alert(
+        'Password Reset Email Sent! 📧',
+        `A secure password reset link has been sent to:\n\n${email.trim()}\n\nPlease check your Gmail inbox (and spam/junk folder) and click the link to set your new password. Once reset, return here and sign in with your new password.`
+      );
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : 'Failed to send reset email';
+      Alert.alert('Reset Failed', errorMessage);
     } finally {
       setLoading(false);
     }
@@ -99,6 +123,19 @@ export default function LoginScreen() {
               placeholderTextColor="#999"
             />
           </View>
+
+          {/* Forgot Password Link */}
+          {isLogin && (
+            <TouchableOpacity
+              style={styles.forgotContainer}
+              onPress={handleForgotPassword}
+              disabled={loading}
+            >
+              <Text style={[styles.forgotText, { color: colors.primary }]}>
+                Forgot Password?
+              </Text>
+            </TouchableOpacity>
+          )}
 
           {/* Auth Button */}
           <TouchableOpacity
@@ -202,6 +239,15 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
     borderRadius: 8,
     fontSize: 15,
+  },
+  forgotContainer: {
+    alignSelf: 'flex-end',
+    marginBottom: 14,
+    marginTop: -4,
+  },
+  forgotText: {
+    fontSize: 13,
+    fontWeight: '600',
   },
   button: {
     paddingVertical: 14,

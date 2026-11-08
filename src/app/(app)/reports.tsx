@@ -13,7 +13,7 @@ import { collection, query, where, onSnapshot } from 'firebase/firestore';
 import { AuthContext } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
 import { useBusiness } from '../../context/BusinessContext';
-import { exportReportsPDF, exportCSV } from '../../utils/pdfExport';
+import { exportReportsPDF, exportCSV, exportExcel } from '../../utils/pdfExport';
 import {
   DATE_FILTER_OPTIONS,
   DateRange,
@@ -205,6 +205,42 @@ export default function ReportsScreen() {
     );
   };
 
+  const handleExportExcel = async () => {
+    if (filteredTransactions.length === 0) {
+      Alert.alert('Notice', 'No transactions to export for the selected filter.');
+      return;
+    }
+    const headers = [
+      '#',
+      'Date',
+      'Entity / Party Name',
+      'Invoice / Bill No',
+      'Ledger Source',
+      'Type',
+      'Amount (INR)',
+      'Description / Memo',
+      'Has Bill Attachment',
+    ];
+    const rows = filteredTransactions.map((t, idx) => [
+      idx + 1,
+      formatDate(t.date),
+      t.name,
+      t.invoiceNo || '-',
+      t.source === 'quick_payment' ? 'Quick Payment' : t.source === 'customer' ? 'Customer' : 'Vendor',
+      t.type.toUpperCase(),
+      t.amount,
+      t.description || '',
+      t.billAttachment || t.invoicePhoto ? 'Yes' : 'No',
+    ]);
+
+    await exportExcel(
+      `credit_ledger_report_${Date.now()}`,
+      headers,
+      rows,
+      'Audit_Report'
+    );
+  };
+
   const handleExportCSV = async () => {
     if (filteredTransactions.length === 0) {
       Alert.alert('Notice', 'No transactions to export for the selected filter.');
@@ -243,17 +279,24 @@ export default function ReportsScreen() {
 
           <View style={styles.exportButtonGroup}>
             <TouchableOpacity
+              style={[styles.exportBtn, { backgroundColor: '#107C41' }]}
+              onPress={handleExportExcel}
+            >
+              <Text style={styles.exportBtnText}>📊 Export Excel (.xlsx)</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
               style={[styles.exportBtn, { backgroundColor: colors.primary }]}
               onPress={handleExportPDF}
             >
-              <Text style={styles.exportBtnText}>📄 Export PDF</Text>
+              <Text style={styles.exportBtnText}>📄 PDF</Text>
             </TouchableOpacity>
 
             <TouchableOpacity
               style={[styles.exportBtn, { backgroundColor: colors.secondary }]}
               onPress={handleExportCSV}
             >
-              <Text style={styles.exportBtnText}>📊 Export CSV</Text>
+              <Text style={styles.exportBtnText}>📑 CSV</Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -553,11 +596,14 @@ const styles = StyleSheet.create({
   },
   exportButtonGroup: {
     flexDirection: 'row',
-    gap: 10,
+    gap: 8,
+    flexWrap: 'wrap',
   },
   exportBtn: {
     flex: 1,
+    minWidth: 95,
     paddingVertical: 10,
+    paddingHorizontal: 6,
     borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',

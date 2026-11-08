@@ -15,7 +15,7 @@ import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
 import * as WebBrowser from 'expo-web-browser';
 import { db } from '../firebaseConfig';
-import { collection, addDoc } from 'firebase/firestore';
+import { collection, addDoc, query, where, getDocs } from 'firebase/firestore';
 import { useBusiness } from '../context/BusinessContext';
 import { useTheme } from '../context/ThemeContext';
 import { formatDate } from '../utils/dateFilters';
@@ -62,6 +62,55 @@ export function getTodayISODate(): string {
   return `${y}-${m}-${d}`;
 }
 
+/**
+ * Calculates the next sequential invoice number for this user and financial year.
+ * Follows sequential order: INV/2026-27/001, INV/2026-27/002, INV/2026-27/003...
+ */
+export async function getNextSequentialInvoiceNumber(uid?: string, date = new Date()): Promise<string> {
+  const fy = getFinancialYearString(date);
+  const defaultFirst = `INV/${fy}/001`;
+  if (!uid) return defaultFirst;
+
+  try {
+    const q = query(collection(db, 'transactions'), where('userId', '==', uid));
+    const snap = await getDocs(q);
+
+    let maxSeq = 0;
+    const prefix = `INV/${fy}/`.toUpperCase();
+
+    snap.forEach((doc) => {
+      const data = doc.data();
+      const inv = data.invoiceNo;
+      if (typeof inv === 'string') {
+        const trimmed = inv.trim().toUpperCase();
+        if (trimmed.startsWith(prefix)) {
+          const numPart = trimmed.substring(prefix.length).trim();
+          const parsed = parseInt(numPart, 10);
+          if (!isNaN(parsed) && parsed > maxSeq) {
+            maxSeq = parsed;
+          }
+        } else {
+          // If invoice had custom format with trailing number
+          const match = trimmed.match(/(\d+)$/);
+          if (match) {
+            const parsed = parseInt(match[1], 10);
+            if (!isNaN(parsed) && parsed > maxSeq) {
+              maxSeq = parsed;
+            }
+          }
+        }
+      }
+    });
+
+    const nextSeq = maxSeq + 1;
+    const padded = String(nextSeq).padStart(3, '0');
+    return `INV/${fy}/${padded}`;
+  } catch (err) {
+    console.error('Error getting next sequential invoice:', err);
+    return defaultFirst;
+  }
+}
+
 export function InvoiceGeneratorModal({
   visible,
   onClose,
@@ -91,37 +140,51 @@ export function InvoiceGeneratorModal({
   const [taxPercent, setTaxPercent] = useState('');
   const [notes, setNotes] = useState('Payment is due within 15 days. Thank you for your business!');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [loadingInvoiceNo, setLoadingInvoiceNo] = useState(false);
 
   useEffect(() => {
     if (!visible) return;
 
-    const timer = setTimeout(() => {
-      const fy = getFinancialYearString();
-      const randSeq = String(Math.floor(100 + Math.random() * 900));
-      // Standard Indian invoice format: INV/2026-27/101
-      setInvoiceNumber(`INV/${fy}/${randSeq}`);
-      setInvoiceDate(getTodayISODate());
+    let isMounted = true;
+    const fy = getFinancialYearString();
+    setInvoiceDate(getTodayISODate());
+    setInvoiceNumber(`INV/${fy}/001`);
+    setLoadingInvoiceNo(true);
 
-      if (initialCustomer) {
-        setCustomerName(initialCustomer.name);
-        setCustomerPhone(initialCustomer.phone || '');
-        setSelectedCustomerId(initialCustomer.id);
-        setIsCustomerDropdownOpen(false);
-      } else {
-        setCustomerName('');
-        setCustomerPhone('');
-        setSelectedCustomerId(null);
-        setIsCustomerDropdownOpen(false);
-      }
+    // Fetch next sequential invoice number from existing transactions
+    getNextSequentialInvoiceNumber(userId)
+      .then((seqNo) => {
+        if (isMounted) {
+          setInvoiceNumber(seqNo);
+          setLoadingInvoiceNo(false);
+        }
+      })
+      .catch((err) => {
+        console.error('Invoice sequential lookup error:', err);
+        if (isMounted) setLoadingInvoiceNo(false);
+      });
 
-      setCustomerSearch('');
-      setItems([{ id: '1', name: '', quantity: '1', price: '' }]);
-      setDiscount('');
-      setTaxPercent('');
-    }, 0);
+    if (initialCustomer) {
+      setCustomerName(initialCustomer.name);
+      setCustomerPhone(initialCustomer.phone || '');
+      setSelectedCustomerId(initialCustomer.id);
+      setIsCustomerDropdownOpen(false);
+    } else {
+      setCustomerName('');
+      setCustomerPhone('');
+      setSelectedCustomerId(null);
+      setIsCustomerDropdownOpen(false);
+    }
 
-    return () => clearTimeout(timer);
-  }, [visible, initialCustomer]);
+    setCustomerSearch('');
+    setItems([{ id: '1', name: '', quantity: '1', price: '' }]);
+    setDiscount('');
+    setTaxPercent('');
+
+    return () => {
+      isMounted = false;
+    };
+  }, [visible, initialCustomer, userId]);
 
   const handleSelectCustomer = (c: CustomerOption) => {
     setCustomerName(c.name);
@@ -474,7 +537,22 @@ export function InvoiceGeneratorModal({
             {/* Requirement 3: Editable Invoice Number and Editable Invoice Date */}
             <View style={styles.row}>
               <View style={[styles.fieldGroup, { flex: 1.2, marginRight: 8 }]}>
-                <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>Invoice No. *</Text>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                  <Text style={[styles.fieldLabel, { color: colors.textSecondary, marginBottom: 0 }]}>Invoice No. *</Text>
+                  <TouchableOpacity
+                    onPress={async () => {
+                      setLoadingInvoiceNo(true);
+                      const seq = await getNextSequentialInvoiceNumber(userId);
+                      setInvoiceNumber(seq);
+                      setLoadingInvoiceNo(false);
+                    }}
+                    disabled={loadingInvoiceNo}
+                  >
+                    <Text style={{ fontSize: 11, color: colors.primary, fontWeight: '700' }}>
+                      {loadingInvoiceNo ? 'Updating...' : '↺ Next Seq'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
                 <TextInput
                   style={[
                     styles.input,
@@ -490,6 +568,9 @@ export function InvoiceGeneratorModal({
                   onChangeText={setInvoiceNumber}
                   placeholderTextColor="#999"
                 />
+                <Text style={{ fontSize: 10, color: colors.textSecondary, marginTop: 3 }}>
+                  Ordered sequentially • Edit manually anytime
+                </Text>
               </View>
 
               <View style={[styles.fieldGroup, { flex: 1 }]}>

@@ -14,8 +14,11 @@ import { AuthContext } from '../../context/AuthContext';
 import { useTheme, ThemeMode } from '../../context/ThemeContext';
 import { useBusiness } from '../../context/BusinessContext';
 import { signOut, sendPasswordResetEmail } from 'firebase/auth';
-import { auth } from '../../firebaseConfig';
+import { auth, db } from '../../firebaseConfig';
+import { collection, query, where, getDocs } from 'firebase/firestore';
 import { router } from 'expo-router';
+import { exportMultiSheetExcel, exportJSON } from '../../utils/pdfExport';
+import { formatDate } from '../../utils/dateFilters';
 
 export default function SettingsScreen() {
   const { user } = useContext(AuthContext);
@@ -23,6 +26,8 @@ export default function SettingsScreen() {
   const { profile, updateProfile } = useBusiness();
 
   const [showProfileModal, setShowProfileModal] = useState(false);
+  const [showDbInfoModal, setShowDbInfoModal] = useState(false);
+  const [backingUp, setBackingUp] = useState(false);
   const [profileForm, setProfileForm] = useState({
     businessName: profile.businessName || '',
     ownerName: profile.ownerName || '',
@@ -32,6 +37,178 @@ export default function SettingsScreen() {
     gstNumber: profile.gstNumber || '',
   });
   const [savingProfile, setSavingProfile] = useState(false);
+
+  // Load all user collections for full database backup
+  const fetchAllUserData = async () => {
+    if (!user?.uid) throw new Error('User not authenticated');
+
+    const [custSnap, transSnap, vendSnap, vTransSnap] = await Promise.all([
+      getDocs(query(collection(db, 'customers'), where('userId', '==', user.uid))),
+      getDocs(query(collection(db, 'transactions'), where('userId', '==', user.uid))),
+      getDocs(query(collection(db, 'vendors'), where('userId', '==', user.uid))),
+      getDocs(query(collection(db, 'vendor_transactions'), where('userId', '==', user.uid))),
+    ]);
+
+    const customers: any[] = [];
+    const customerMap: Record<string, string> = {};
+    custSnap.forEach((d) => {
+      const data = d.data();
+      customers.push({ id: d.id, ...data });
+      customerMap[d.id] = data.name || 'Customer';
+    });
+
+    const transactions: any[] = [];
+    transSnap.forEach((d) => {
+      transactions.push({ id: d.id, ...d.data() });
+    });
+
+    const vendors: any[] = [];
+    const vendorMap: Record<string, string> = {};
+    vendSnap.forEach((d) => {
+      const data = d.data();
+      vendors.push({ id: d.id, ...data });
+      vendorMap[d.id] = data.name || 'Vendor';
+    });
+
+    const vendorTransactions: any[] = [];
+    vTransSnap.forEach((d) => {
+      vendorTransactions.push({ id: d.id, ...d.data() });
+    });
+
+    return {
+      customers,
+      customerMap,
+      transactions,
+      vendors,
+      vendorMap,
+      vendorTransactions,
+    };
+  };
+
+  const handleExportExcelBackup = async () => {
+    setBackingUp(true);
+    try {
+      const data = await fetchAllUserData();
+
+      const customerRows = data.customers.map((c, idx) => [
+        idx + 1,
+        c.id,
+        c.name || '—',
+        c.phone || '—',
+        c.place || '—',
+        c.createdAt ? formatDate(c.createdAt) : '—',
+      ]);
+
+      const transRows = data.transactions.map((t, idx) => [
+        idx + 1,
+        formatDate(t.date || t.createdAt),
+        t.customerName || data.customerMap[t.customerId] || 'Customer',
+        t.invoiceNo || '—',
+        (t.type || 'credit').toUpperCase(),
+        t.amount || 0,
+        t.description || '—',
+        t.billAttachment || t.invoicePhoto ? 'Yes' : 'No',
+      ]);
+
+      const vendorRows = data.vendors.map((v, idx) => [
+        idx + 1,
+        v.id,
+        v.name || '—',
+        v.phone || '—',
+        v.place || '—',
+        v.createdAt ? formatDate(v.createdAt) : '—',
+      ]);
+
+      const vTransRows = data.vendorTransactions.map((vt, idx) => [
+        idx + 1,
+        formatDate(vt.date || vt.createdAt),
+        vt.vendorName || data.vendorMap[vt.vendorId] || 'Vendor',
+        vt.invoiceNo || '—',
+        (vt.type || 'debit').toUpperCase(),
+        vt.amount || 0,
+        vt.description || '—',
+        vt.billAttachment || vt.invoicePhoto ? 'Yes' : 'No',
+      ]);
+
+      const profileRows = [
+        ['Business Name', profile.businessName || '—'],
+        ['Owner / Proprietor', profile.ownerName || '—'],
+        ['Phone Number', profile.phone || '—'],
+        ['UPI ID', profile.upiId || '—'],
+        ['GST Number', profile.gstNumber || '—'],
+        ['Business Address', profile.address || '—'],
+        ['Account Email', user?.email || '—'],
+        ['Total Customers', data.customers.length],
+        ['Total Customer Transactions', data.transactions.length],
+        ['Total Vendors', data.vendors.length],
+        ['Total Vendor Transactions', data.vendorTransactions.length],
+        ['Backup Timestamp', new Date().toISOString()],
+      ];
+
+      const sheets = [
+        {
+          name: 'Customers',
+          headers: ['#', 'Customer ID', 'Full Name', 'Phone', 'Place / Village', 'Created Date'],
+          rows: customerRows,
+        },
+        {
+          name: 'Customer Transactions',
+          headers: ['#', 'Date', 'Customer Name', 'Invoice No', 'Type', 'Amount (INR)', 'Description', 'Has Attached Bill'],
+          rows: transRows,
+        },
+        {
+          name: 'Vendors',
+          headers: ['#', 'Vendor ID', 'Supplier Name', 'Phone', 'City / Place', 'Created Date'],
+          rows: vendorRows,
+        },
+        {
+          name: 'Vendor Transactions',
+          headers: ['#', 'Date', 'Vendor Name', 'Bill / Inv No', 'Type', 'Amount (INR)', 'Description', 'Has Attached Bill'],
+          rows: vTransRows,
+        },
+        {
+          name: 'Business Profile',
+          headers: ['Property', 'Value'],
+          rows: profileRows,
+        },
+      ];
+
+      await exportMultiSheetExcel(`credit_ledger_full_backup_${Date.now()}`, sheets);
+    } catch (err) {
+      console.error('Backup error:', err);
+      Alert.alert('Backup Error', 'Failed to generate Excel database backup.');
+    } finally {
+      setBackingUp(false);
+    }
+  };
+
+  const handleExportJSONBackup = async () => {
+    setBackingUp(true);
+    try {
+      const data = await fetchAllUserData();
+      const backupPayload = {
+        metadata: {
+          appName: 'Credit Ledger',
+          version: '1.2.0',
+          exportedAt: new Date().toISOString(),
+          userEmail: user?.email,
+          userId: user?.uid,
+        },
+        businessProfile: profile,
+        customers: data.customers,
+        customerTransactions: data.transactions,
+        vendors: data.vendors,
+        vendorTransactions: data.vendorTransactions,
+      };
+
+      await exportJSON(`credit_ledger_backup_${Date.now()}`, backupPayload);
+    } catch (err) {
+      console.error('JSON backup error:', err);
+      Alert.alert('Backup Error', 'Failed to generate JSON backup.');
+    } finally {
+      setBackingUp(false);
+    }
+  };
 
   const openProfileModal = () => {
     setProfileForm({
@@ -254,6 +431,74 @@ export default function SettingsScreen() {
         </TouchableOpacity>
       </View>
 
+      {/* Cloud Database & Data Backup */}
+      <View style={styles.section}>
+        <Text style={[styles.sectionTitle, { color: colors.textSecondary }]}>
+          Cloud Database & Data Backup
+        </Text>
+
+        <View
+          style={[
+            styles.backupCard,
+            { backgroundColor: colors.card, borderColor: colors.border },
+          ]}
+        >
+          {/* Cloud Sync Status Pill */}
+          <View style={styles.cloudBadgeRow}>
+            <View style={styles.liveIndicator} />
+            <Text style={[styles.cloudBadgeText, { color: colors.text }]}>
+              Google Firestore Live Cloud Sync: Active
+            </Text>
+          </View>
+
+          <Text style={[styles.backupDesc, { color: colors.textSecondary }]}>
+            All your customer ledgers, vendor debts, itemized invoices, and bill receipts are continuously stored in Google Cloud Firestore. You can export complete offline backup copies at any time.
+          </Text>
+
+          <View style={styles.backupActions}>
+            <TouchableOpacity
+              style={[
+                styles.backupBtn,
+                { backgroundColor: '#107C41' },
+                backingUp && { opacity: 0.6 },
+              ]}
+              onPress={handleExportExcelBackup}
+              disabled={backingUp}
+            >
+              <Text style={styles.backupBtnText}>
+                {backingUp ? '⏳ Creating Backup...' : '📊 Full Excel Backup (.xlsx)'}
+              </Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[
+                styles.backupBtn,
+                { backgroundColor: colors.primary },
+                backingUp && { opacity: 0.6 },
+              ]}
+              onPress={handleExportJSONBackup}
+              disabled={backingUp}
+            >
+              <Text style={styles.backupBtnText}>
+                {backingUp ? '⏳ Creating Backup...' : '💾 Full JSON Backup (.json)'}
+              </Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[
+                styles.dbInfoBtn,
+                { borderColor: colors.border, backgroundColor: colors.surfaceSecondary },
+              ]}
+              onPress={() => setShowDbInfoModal(true)}
+            >
+              <Text style={[styles.dbInfoBtnText, { color: colors.text }]}>
+                🔍 How Database & Storage Works
+              </Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </View>
+
       {/* About & Support */}
       <View style={styles.section}>
         <Text style={[styles.sectionTitle, { color: colors.textSecondary }]}>About App</Text>
@@ -404,6 +649,90 @@ export default function SettingsScreen() {
                 </Text>
               </TouchableOpacity>
             </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Database Architecture & Storage Explainer Modal */}
+      <Modal visible={showDbInfoModal} transparent animationType="slide">
+        <View style={[styles.modalOverlay, { backgroundColor: colors.modalOverlay }]}>
+          <View style={[styles.modalContent, { backgroundColor: colors.surface, maxHeight: '85%' }]}>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+              <Text style={[styles.modalTitle, { color: colors.text }]}>
+                🗄️ Database & Cloud Storage
+              </Text>
+              <TouchableOpacity onPress={() => setShowDbInfoModal(false)}>
+                <Text style={{ fontSize: 22, color: colors.textSecondary }}>✕</Text>
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView showsVerticalScrollIndicator={false}>
+              <View style={[styles.infoSectionCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
+                <Text style={[styles.infoSectionHeader, { color: colors.primary }]}>
+                  1. How Your Data Is Stored
+                </Text>
+                <Text style={[styles.infoSectionText, { color: colors.textSecondary }]}>
+                  Your app uses <Text style={{ fontWeight: 'bold', color: colors.text }}>Google Cloud Firestore</Text>, an enterprise-grade NoSQL cloud database hosted on Google Cloud infrastructure.
+                </Text>
+                <Text style={[styles.infoSectionBullet, { color: colors.text }]}>
+                  • <Text style={{ fontWeight: 'bold' }}>customers</Text>: Stores customer names, phone numbers, and villages.
+                </Text>
+                <Text style={[styles.infoSectionBullet, { color: colors.text }]}>
+                  • <Text style={{ fontWeight: 'bold' }}>transactions</Text>: Stores credit given, payments received, itemized invoices, and bill photo attachments.
+                </Text>
+                <Text style={[styles.infoSectionBullet, { color: colors.text }]}>
+                  • <Text style={{ fontWeight: 'bold' }}>vendors</Text>: Stores supplier names, contacts, and balances.
+                </Text>
+                <Text style={[styles.infoSectionBullet, { color: colors.text }]}>
+                  • <Text style={{ fontWeight: 'bold' }}>vendor_transactions</Text>: Stores purchase bills from suppliers and payment proofs.
+                </Text>
+                <Text style={[styles.infoSectionBullet, { color: colors.text }]}>
+                  • <Text style={{ fontWeight: 'bold' }}>business_profiles</Text>: Stores your shop name, address, UPI ID, and GST info.
+                </Text>
+              </View>
+
+              <View style={[styles.infoSectionCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
+                <Text style={[styles.infoSectionHeader, { color: colors.primary }]}>
+                  2. Privacy & User Security
+                </Text>
+                <Text style={[styles.infoSectionText, { color: colors.textSecondary }]}>
+                  Every single document is partitioned with your unique account ID:
+                  {'\n'}
+                  <Text style={{ fontFamily: Platform.OS === 'ios' ? 'Courier' : 'monospace', color: colors.primary, fontSize: 11 }}>
+                    userId: {user?.uid || 'authenticated-user-id'}
+                  </Text>
+                  {'\n'}
+                  Strict database rules ensure that no other user can access, query, or modify your ledger.
+                </Text>
+              </View>
+
+              <View style={[styles.infoSectionCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
+                <Text style={[styles.infoSectionHeader, { color: colors.primary }]}>
+                  3. Bill Photos & Receipt Storage
+                </Text>
+                <Text style={[styles.infoSectionText, { color: colors.textSecondary }]}>
+                  Captured camera photos and receipt PDFs are compressed and stored securely within the transaction document in base64 format. They never expire and sync across all your mobile devices.
+                </Text>
+              </View>
+
+              <View style={[styles.infoSectionCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
+                <Text style={[styles.infoSectionHeader, { color: colors.primary }]}>
+                  4. Automated Cloud Backup & Recovery
+                </Text>
+                <Text style={[styles.infoSectionText, { color: colors.textSecondary }]}>
+                  • <Text style={{ fontWeight: 'bold', color: colors.text }}>Zero Data Loss</Text>: If your phone is lost, stolen, damaged, or replaced, simply install the app on your new phone and sign in with <Text style={{ fontWeight: 'bold', color: colors.primary }}>{user?.email}</Text>. 100% of your records immediately restore.
+                  {'\n\n'}
+                  • <Text style={{ fontWeight: 'bold', color: colors.text }}>Manual Offline Backup</Text>: Tap "Full Excel Backup" anytime to download a multi-sheet spreadsheet containing your entire business ledger to your device or Google Drive.
+                </Text>
+              </View>
+
+              <TouchableOpacity
+                style={[styles.submitButton, { backgroundColor: colors.primary, marginTop: 12 }]}
+                onPress={() => setShowDbInfoModal(false)}
+              >
+                <Text style={styles.submitButtonText}>Close</Text>
+              </TouchableOpacity>
+            </ScrollView>
           </View>
         </View>
       </Modal>
@@ -583,5 +912,76 @@ const styles = StyleSheet.create({
     color: '#fff',
     fontWeight: '600',
     fontSize: 14,
+  },
+  backupCard: {
+    padding: 16,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+  cloudBadgeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 8,
+  },
+  liveIndicator: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: '#10B981',
+    marginRight: 8,
+  },
+  cloudBadgeText: {
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  backupDesc: {
+    fontSize: 13,
+    lineHeight: 18,
+    marginBottom: 14,
+  },
+  backupActions: {
+    gap: 8,
+  },
+  backupBtn: {
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    borderRadius: 8,
+    alignItems: 'center',
+  },
+  backupBtnText: {
+    color: '#fff',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  dbInfoBtn: {
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    borderRadius: 8,
+    alignItems: 'center',
+    borderWidth: 1,
+  },
+  dbInfoBtnText: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  infoSectionCard: {
+    padding: 14,
+    borderRadius: 10,
+    borderWidth: 1,
+    marginBottom: 12,
+  },
+  infoSectionHeader: {
+    fontSize: 14,
+    fontWeight: '700',
+    marginBottom: 6,
+  },
+  infoSectionText: {
+    fontSize: 13,
+    lineHeight: 18,
+  },
+  infoSectionBullet: {
+    fontSize: 12,
+    lineHeight: 18,
+    marginTop: 4,
   },
 });

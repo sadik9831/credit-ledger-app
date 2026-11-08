@@ -1,6 +1,7 @@
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
 import { Platform, Alert } from 'react-native';
+import * as XLSX from 'xlsx';
 import { BusinessProfile } from '../context/BusinessContext';
 import { formatDate } from './dateFilters';
 
@@ -625,7 +626,123 @@ export async function exportReportsPDF(
 }
 
 /**
- * Exports transaction data as a CSV file.
+ * Exports data as a native Microsoft Excel spreadsheet (.xlsx).
+ */
+export async function exportExcel(
+  filename: string,
+  headers: string[],
+  rows: (string | number)[][],
+  sheetName = 'Transactions'
+) {
+  try {
+    const ws = XLSX.utils.aoa_to_sheet([headers, ...rows]);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, sheetName);
+
+    if (Platform.OS === 'web') {
+      const wbout = XLSX.write(wb, { bookType: 'xlsx', type: 'binary' });
+      const buf = new ArrayBuffer(wbout.length);
+      const view = new Uint8Array(buf);
+      for (let i = 0; i < wbout.length; i++) {
+        view[i] = wbout.charCodeAt(i) & 0xff;
+      }
+      const blob = new Blob([buf], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.setAttribute('href', url);
+      link.setAttribute('download', `${filename}.xlsx`);
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      return;
+    }
+
+    // Native mobile devices (Android / iOS): write .xlsx to file system and share
+    const base64 = XLSX.write(wb, { bookType: 'xlsx', type: 'base64' });
+    const legacyFs = await import('expo-file-system/legacy');
+    const fileUri = `${legacyFs.cacheDirectory || legacyFs.documentDirectory}${filename}.xlsx`;
+
+    await legacyFs.writeAsStringAsync(fileUri, base64, {
+      encoding: legacyFs.EncodingType.Base64,
+    });
+
+    if (await Sharing.isAvailableAsync()) {
+      await Sharing.shareAsync(fileUri, {
+        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        dialogTitle: `Export ${filename}.xlsx`,
+        UTI: 'com.microsoft.excel.xlsx',
+      });
+    } else {
+      Alert.alert('Excel Exported', `Saved to ${fileUri}`);
+    }
+  } catch (error) {
+    console.error('Error exporting Excel:', error);
+    Alert.alert('Export Error', 'Failed to generate Excel spreadsheet.');
+  }
+}
+
+/**
+ * Exports a multi-sheet Microsoft Excel workbook (.xlsx) - used for Full Database Backup.
+ */
+export async function exportMultiSheetExcel(
+  filename: string,
+  sheets: { name: string; headers: string[]; rows: (string | number)[][] }[]
+) {
+  try {
+    const wb = XLSX.utils.book_new();
+
+    sheets.forEach((sheet) => {
+      const ws = XLSX.utils.aoa_to_sheet([sheet.headers, ...sheet.rows]);
+      XLSX.utils.book_append_sheet(wb, ws, sheet.name.substring(0, 31)); // Excel limit 31 chars per sheet name
+    });
+
+    if (Platform.OS === 'web') {
+      const wbout = XLSX.write(wb, { bookType: 'xlsx', type: 'binary' });
+      const buf = new ArrayBuffer(wbout.length);
+      const view = new Uint8Array(buf);
+      for (let i = 0; i < wbout.length; i++) {
+        view[i] = wbout.charCodeAt(i) & 0xff;
+      }
+      const blob = new Blob([buf], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.setAttribute('href', url);
+      link.setAttribute('download', `${filename}.xlsx`);
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      return;
+    }
+
+    const base64 = XLSX.write(wb, { bookType: 'xlsx', type: 'base64' });
+    const legacyFs = await import('expo-file-system/legacy');
+    const fileUri = `${legacyFs.cacheDirectory || legacyFs.documentDirectory}${filename}.xlsx`;
+
+    await legacyFs.writeAsStringAsync(fileUri, base64, {
+      encoding: legacyFs.EncodingType.Base64,
+    });
+
+    if (await Sharing.isAvailableAsync()) {
+      await Sharing.shareAsync(fileUri, {
+        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        dialogTitle: `Backup ${filename}.xlsx`,
+        UTI: 'com.microsoft.excel.xlsx',
+      });
+    } else {
+      Alert.alert('Excel Backup Saved', `File stored at ${fileUri}`);
+    }
+  } catch (error) {
+    console.error('Error exporting multi-sheet Excel:', error);
+    Alert.alert('Export Error', 'Failed to generate multi-sheet Excel backup.');
+  }
+}
+
+/**
+ * Exports data as a standard UTF-8 CSV file.
  */
 export async function exportCSV(
   filename: string,
@@ -649,7 +766,7 @@ export async function exportCSV(
     ].join('\n');
 
     if (Platform.OS === 'web') {
-      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+      const blob = new Blob(['﻿' + csvContent], { type: 'text/csv;charset=utf-8;' });
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.setAttribute('href', url);
@@ -660,18 +777,66 @@ export async function exportCSV(
       return;
     }
 
-    // On native mobile devices, generate printable HTML or sharing
-    const html = `<pre style="font-family: monospace; padding: 20px;">${csvContent}</pre>`;
-    const { uri } = await Print.printToFileAsync({ html });
+    // On native mobile devices, write a real .csv file with UTF-8 BOM for Excel compatibility
+    const legacyFs = await import('expo-file-system/legacy');
+    const fileUri = `${legacyFs.cacheDirectory || legacyFs.documentDirectory}${filename}.csv`;
+
+    await legacyFs.writeAsStringAsync(fileUri, '﻿' + csvContent, {
+      encoding: legacyFs.EncodingType.UTF8,
+    });
+
     if (await Sharing.isAvailableAsync()) {
-      await Sharing.shareAsync(uri, {
-        dialogTitle: `Export ${filename}`,
+      await Sharing.shareAsync(fileUri, {
+        mimeType: 'text/csv',
+        dialogTitle: `Export ${filename}.csv`,
+        UTI: 'public.comma-separated-values-text',
       });
     } else {
-      Alert.alert('CSV Export', 'CSV content generated successfully.');
+      Alert.alert('CSV Exported', `Saved to ${fileUri}`);
     }
   } catch (error) {
     console.error('Error exporting CSV:', error);
     Alert.alert('Export Error', 'Failed to export CSV.');
+  }
+}
+
+/**
+ * Exports data as a structured JSON file.
+ */
+export async function exportJSON(filename: string, data: any) {
+  try {
+    const jsonStr = JSON.stringify(data, null, 2);
+
+    if (Platform.OS === 'web') {
+      const blob = new Blob([jsonStr], { type: 'application/json;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.setAttribute('href', url);
+      link.setAttribute('download', `${filename}.json`);
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      return;
+    }
+
+    const legacyFs = await import('expo-file-system/legacy');
+    const fileUri = `${legacyFs.cacheDirectory || legacyFs.documentDirectory}${filename}.json`;
+
+    await legacyFs.writeAsStringAsync(fileUri, jsonStr, {
+      encoding: legacyFs.EncodingType.UTF8,
+    });
+
+    if (await Sharing.isAvailableAsync()) {
+      await Sharing.shareAsync(fileUri, {
+        mimeType: 'application/json',
+        dialogTitle: `Backup ${filename}.json`,
+        UTI: 'public.json',
+      });
+    } else {
+      Alert.alert('JSON Backup Saved', `File stored at ${fileUri}`);
+    }
+  } catch (error) {
+    console.error('Error exporting JSON:', error);
+    Alert.alert('Export Error', 'Failed to export JSON file.');
   }
 }
