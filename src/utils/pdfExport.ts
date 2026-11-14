@@ -3,7 +3,7 @@ import * as Sharing from 'expo-sharing';
 import { Platform, Alert } from 'react-native';
 import * as XLSX from 'xlsx';
 import { BusinessProfile } from '../context/BusinessContext';
-import { formatDate } from './dateFilters';
+import { formatDate, formatDateToYMD } from './dateFilters';
 
 interface TransactionItem {
   id: string;
@@ -11,6 +11,48 @@ interface TransactionItem {
   amount: number;
   description: string;
   date: any;
+}
+
+/**
+ * Copies a generated PDF to a clean, readable filename before sharing
+ * so the receiver sees "Customer_Statement_Ramesh_2026-11-15.pdf" instead of random UUIDs.
+ */
+export async function shareNamedPdf(tempUri: string, cleanBaseName: string) {
+  if (Platform.OS === 'web') {
+    return;
+  }
+  const sanitized = cleanBaseName.replace(/[^a-zA-Z0-9_\-]/g, '_').replace(/_+/g, '_');
+  try {
+    const legacyFs = await import('expo-file-system/legacy');
+    const targetDir = legacyFs.cacheDirectory || legacyFs.documentDirectory || '';
+    const targetUri = `${targetDir}${sanitized}.pdf`;
+
+    await legacyFs.copyAsync({
+      from: tempUri,
+      to: targetUri,
+    });
+
+    if (await Sharing.isAvailableAsync()) {
+      await Sharing.shareAsync(targetUri, {
+        UTI: '.pdf',
+        mimeType: 'application/pdf',
+        dialogTitle: `${cleanBaseName}.pdf`,
+      });
+    } else {
+      await Print.printAsync({ uri: targetUri });
+    }
+  } catch (err) {
+    console.warn('Could not rename PDF file before sharing, falling back to temp URI:', err);
+    if (await Sharing.isAvailableAsync()) {
+      await Sharing.shareAsync(tempUri, {
+        UTI: '.pdf',
+        mimeType: 'application/pdf',
+        dialogTitle: `${cleanBaseName}.pdf`,
+      });
+    } else {
+      await Print.printAsync({ uri: tempUri });
+    }
+  }
 }
 
 /**
@@ -248,15 +290,8 @@ export async function exportCustomerStatementPDF(
     }
 
     const { uri } = await Print.printToFileAsync({ html });
-    if (await Sharing.isAvailableAsync()) {
-      await Sharing.shareAsync(uri, {
-        UTI: '.pdf',
-        mimeType: 'application/pdf',
-        dialogTitle: `Statement for ${customer.name}`,
-      });
-    } else {
-      await Print.printAsync({ html });
-    }
+    const cleanFileName = `Customer_Statement_${customer.name}_${formatDateToYMD()}`;
+    await shareNamedPdf(uri, cleanFileName);
   } catch (error) {
     console.error('Error generating PDF:', error);
     Alert.alert('Export Error', 'Could not generate PDF statement.');
@@ -495,15 +530,8 @@ export async function exportVendorStatementPDF(
     }
 
     const { uri } = await Print.printToFileAsync({ html });
-    if (await Sharing.isAvailableAsync()) {
-      await Sharing.shareAsync(uri, {
-        UTI: '.pdf',
-        mimeType: 'application/pdf',
-        dialogTitle: `Statement for ${vendor.name}`,
-      });
-    } else {
-      await Print.printAsync({ html });
-    }
+    const cleanFileName = `Vendor_Statement_${vendor.name}_${formatDateToYMD()}`;
+    await shareNamedPdf(uri, cleanFileName);
   } catch (error) {
     console.error('Error generating vendor PDF:', error);
     Alert.alert('Export Error', 'Could not generate vendor statement.');
@@ -610,15 +638,8 @@ export async function exportReportsPDF(
     }
 
     const { uri } = await Print.printToFileAsync({ html });
-    if (await Sharing.isAvailableAsync()) {
-      await Sharing.shareAsync(uri, {
-        UTI: '.pdf',
-        mimeType: 'application/pdf',
-        dialogTitle: 'Audit Report',
-      });
-    } else {
-      await Print.printAsync({ html });
-    }
+    const cleanFileName = `Credit_Ledger_Report_${formatDateToYMD()}`;
+    await shareNamedPdf(uri, cleanFileName);
   } catch (error) {
     console.error('Error generating report PDF:', error);
     Alert.alert('Export Error', 'Could not generate report PDF.');

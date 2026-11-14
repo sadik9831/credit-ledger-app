@@ -12,13 +12,13 @@ import {
   KeyboardAvoidingView,
 } from 'react-native';
 import * as Print from 'expo-print';
-import * as Sharing from 'expo-sharing';
 import * as WebBrowser from 'expo-web-browser';
 import { db } from '../firebaseConfig';
 import { collection, addDoc, query, where, getDocs } from 'firebase/firestore';
 import { useBusiness } from '../context/BusinessContext';
 import { useTheme } from '../context/ThemeContext';
 import { formatDate } from '../utils/dateFilters';
+import { shareNamedPdf } from '../utils/pdfExport';
 
 export interface InvoiceItem {
   id: string;
@@ -64,11 +64,12 @@ export function getTodayISODate(): string {
 
 /**
  * Calculates the next sequential invoice number for this user and financial year.
- * Follows sequential order: INV/2026-27/001, INV/2026-27/002, INV/2026-27/003...
+ * Follows strict sequential order: E-INV/2026-27/001, E-INV/2026-27/002, E-INV/2026-27/003...
+ * Starts strictly from 001.
  */
 export async function getNextSequentialInvoiceNumber(uid?: string, date = new Date()): Promise<string> {
   const fy = getFinancialYearString(date);
-  const defaultFirst = `INV/${fy}/001`;
+  const defaultFirst = `E-INV/${fy}/001`;
   if (!uid) return defaultFirst;
 
   try {
@@ -76,7 +77,8 @@ export async function getNextSequentialInvoiceNumber(uid?: string, date = new Da
     const snap = await getDocs(q);
 
     let maxSeq = 0;
-    const prefix = `INV/${fy}/`.toUpperCase();
+    const prefix = `E-INV/${fy}/`.toUpperCase();
+    const legacyPrefix = `INV/${fy}/`.toUpperCase();
 
     snap.forEach((doc) => {
       const data = doc.data();
@@ -89,14 +91,12 @@ export async function getNextSequentialInvoiceNumber(uid?: string, date = new Da
           if (!isNaN(parsed) && parsed > maxSeq) {
             maxSeq = parsed;
           }
-        } else {
-          // If invoice had custom format with trailing number
-          const match = trimmed.match(/(\d+)$/);
-          if (match) {
-            const parsed = parseInt(match[1], 10);
-            if (!isNaN(parsed) && parsed > maxSeq) {
-              maxSeq = parsed;
-            }
+        } else if (trimmed.startsWith(legacyPrefix)) {
+          // If legacy INV/2026-27/XXX was used, only consider sequence numbers < 1000 so legacy 1001 doesn't ruin the sequence
+          const numPart = trimmed.substring(legacyPrefix.length).trim();
+          const parsed = parseInt(numPart, 10);
+          if (!isNaN(parsed) && parsed > maxSeq && parsed < 1000) {
+            maxSeq = parsed;
           }
         }
       }
@@ -104,7 +104,7 @@ export async function getNextSequentialInvoiceNumber(uid?: string, date = new Da
 
     const nextSeq = maxSeq + 1;
     const padded = String(nextSeq).padStart(3, '0');
-    return `INV/${fy}/${padded}`;
+    return `E-INV/${fy}/${padded}`;
   } catch (err) {
     console.error('Error getting next sequential invoice:', err);
     return defaultFirst;
@@ -147,9 +147,30 @@ export function InvoiceGeneratorModal({
 
     let isMounted = true;
     const fy = getFinancialYearString();
-    setInvoiceDate(getTodayISODate());
-    setInvoiceNumber(`INV/${fy}/001`);
-    setLoadingInvoiceNo(true);
+
+    queueMicrotask(() => {
+      if (!isMounted) return;
+      setInvoiceDate(getTodayISODate());
+      setInvoiceNumber(`E-INV/${fy}/001`);
+      setLoadingInvoiceNo(true);
+
+      if (initialCustomer) {
+        setCustomerName(initialCustomer.name);
+        setCustomerPhone(initialCustomer.phone || '');
+        setSelectedCustomerId(initialCustomer.id);
+        setIsCustomerDropdownOpen(false);
+      } else {
+        setCustomerName('');
+        setCustomerPhone('');
+        setSelectedCustomerId(null);
+        setIsCustomerDropdownOpen(false);
+      }
+
+      setCustomerSearch('');
+      setItems([{ id: '1', name: '', quantity: '1', price: '' }]);
+      setDiscount('');
+      setTaxPercent('');
+    });
 
     // Fetch next sequential invoice number from existing transactions
     getNextSequentialInvoiceNumber(userId)
@@ -163,23 +184,6 @@ export function InvoiceGeneratorModal({
         console.error('Invoice sequential lookup error:', err);
         if (isMounted) setLoadingInvoiceNo(false);
       });
-
-    if (initialCustomer) {
-      setCustomerName(initialCustomer.name);
-      setCustomerPhone(initialCustomer.phone || '');
-      setSelectedCustomerId(initialCustomer.id);
-      setIsCustomerDropdownOpen(false);
-    } else {
-      setCustomerName('');
-      setCustomerPhone('');
-      setSelectedCustomerId(null);
-      setIsCustomerDropdownOpen(false);
-    }
-
-    setCustomerSearch('');
-    setItems([{ id: '1', name: '', quantity: '1', price: '' }]);
-    setDiscount('');
-    setTaxPercent('');
 
     return () => {
       isMounted = false;
@@ -298,8 +302,14 @@ export function InvoiceGeneratorModal({
         };
       });
 
-      const parsedDate = invoiceDate.trim() ? new Date(invoiceDate.trim()) : new Date();
-      const finalDate = isNaN(parsedDate.getTime()) ? new Date() : parsedDate;
+      const now = new Date();
+      let finalDate: Date;
+      if (invoiceDate.trim() && invoiceDate.trim() !== getTodayISODate()) {
+        const parsed = new Date(invoiceDate.trim());
+        finalDate = isNaN(parsed.getTime()) ? now : parsed;
+      } else {
+        finalDate = now;
+      }
 
       // Store in transactions collection
       if (userId && resolvedCustomerId) {
@@ -323,7 +333,7 @@ export function InvoiceGeneratorModal({
           customerName: customerName.trim(),
           customerPhone: customerPhone.trim(),
           date: finalDate,
-          createdAt: new Date(),
+          createdAt: now,
         });
       }
 
@@ -486,15 +496,8 @@ export function InvoiceGeneratorModal({
         await Print.printAsync({ html });
       } else {
         const { uri } = await Print.printToFileAsync({ html });
-        if (await Sharing.isAvailableAsync()) {
-          await Sharing.shareAsync(uri, {
-            UTI: '.pdf',
-            mimeType: 'application/pdf',
-            dialogTitle: `Invoice ${invoiceNumber}`,
-          });
-        } else {
-          await Print.printAsync({ html });
-        }
+        const cleanName = `Invoice_${(invoiceNumber || 'INV').replace(/[\/\\]/g, '-')}_${(customerName || 'Customer').trim()}`;
+        await shareNamedPdf(uri, cleanName);
       }
     } catch (e) {
       console.warn('PDF printing error:', e);
@@ -513,7 +516,7 @@ export function InvoiceGeneratorModal({
     <Modal visible={visible} transparent animationType="slide">
       <KeyboardAvoidingView
         style={[styles.modalOverlay, { backgroundColor: colors.modalOverlay }]}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       >
         <View style={[styles.modalContent, { backgroundColor: colors.surface }]}>
           {/* Header */}
@@ -563,7 +566,7 @@ export function InvoiceGeneratorModal({
                       fontWeight: '700',
                     },
                   ]}
-                  placeholder="e.g. INV/2026-27/001"
+                  placeholder="e.g. E-INV/2026-27/001"
                   value={invoiceNumber}
                   onChangeText={setInvoiceNumber}
                   placeholderTextColor="#999"

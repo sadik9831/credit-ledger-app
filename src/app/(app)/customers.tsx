@@ -9,6 +9,7 @@ import {
   Modal,
   ScrollView,
   Platform,
+  KeyboardAvoidingView,
 } from 'react-native';
 import { useState, useEffect, useContext } from 'react';
 import { db } from '../../firebaseConfig';
@@ -33,9 +34,11 @@ import {
   DateRange,
   isDateInRange,
   formatDate,
+  getTransactionTimestamp,
+  formatDateToYMD,
 } from '../../utils/dateFilters';
 import { InvoiceGeneratorModal } from '../../components/InvoiceGeneratorModal';
-import { BillAttachment } from '../../utils/billAttachment';
+import { BillAttachment, sanitizeBillAttachment } from '../../utils/billAttachment';
 import {
   BillAttachmentPicker,
   BillAttachmentViewer,
@@ -63,6 +66,7 @@ interface Transaction {
   amount: number;
   description: string;
   date: any;
+  createdAt?: any;
   invoiceNo?: string;
   invoiceDate?: string;
   items?: TransactionLineItem[];
@@ -87,6 +91,8 @@ export default function CustomersScreen() {
   const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [dateFilter, setDateFilter] = useState<DateRange>('all');
+  const [customStart, setCustomStart] = useState('');
+  const [customEnd, setCustomEnd] = useState('');
 
   const [showAddModal, setShowAddModal] = useState(false);
   const [showEditCustomerModal, setShowEditCustomerModal] = useState(false);
@@ -114,6 +120,7 @@ export default function CustomersScreen() {
     amount: '',
     description: '',
     invoiceNo: '',
+    date: formatDateToYMD(),
   });
 
   // Listen to customers
@@ -176,7 +183,14 @@ export default function CustomersScreen() {
         list.push({ id: doc.id, ...doc.data() } as Transaction);
       });
       setTransactions(
-        list.sort((a, b) => (b.date?.seconds || 0) - (a.date?.seconds || 0))
+        list.sort((a, b) => {
+          const timeA = getTransactionTimestamp(a);
+          const timeB = getTransactionTimestamp(b);
+          if (timeB !== timeA) {
+            return timeB - timeA;
+          }
+          return (b.id || '').localeCompare(a.id || '');
+        })
       );
     });
 
@@ -264,6 +278,22 @@ export default function CustomersScreen() {
     }
 
     try {
+      const now = new Date();
+      let txDate = now;
+      if (transactionData.date && transactionData.date.trim()) {
+        const parts = transactionData.date.trim().split('-');
+        if (parts.length === 3) {
+          const y = parseInt(parts[0], 10);
+          const m = parseInt(parts[1], 10) - 1;
+          const d = parseInt(parts[2], 10);
+          const parsed = new Date(y, m, d, now.getHours(), now.getMinutes(), now.getSeconds());
+          if (!isNaN(parsed.getTime())) {
+            txDate = parsed;
+          }
+        }
+      }
+
+      const sanitizedBill = sanitizeBillAttachment(attachedBill);
       const payload: any = {
         type: transactionData.type,
         amount: amt,
@@ -271,31 +301,72 @@ export default function CustomersScreen() {
           transactionData.description.trim() ||
           (transactionData.type === 'credit' ? 'Credit Purchase' : 'Payment Received'),
         ...(transactionData.invoiceNo.trim() ? { invoiceNo: transactionData.invoiceNo.trim() } : {}),
-        billAttachment: attachedBill || null,
-        invoicePhoto: attachedBill?.type === 'image' ? attachedBill.data : null,
+        billAttachment: sanitizedBill || null,
+        date: txDate,
       };
 
       if (editingTransactionId) {
-        await updateDoc(doc(db, 'transactions', editingTransactionId), payload);
+        await updateDoc(doc(db, 'transactions', editingTransactionId), {
+          ...payload,
+          updatedAt: now,
+        });
         Alert.alert('Updated', 'Transaction updated successfully');
         setEditingTransactionId(null);
       } else {
         await addDoc(collection(db, 'transactions'), {
           customerId: selectedCustomer.id,
           userId: user?.uid,
-          date: new Date(),
+          createdAt: now,
           ...payload,
         });
         Alert.alert('Success', 'Transaction recorded with bill proof');
       }
 
-      setTransactionData({ type: 'credit', amount: '', description: '', invoiceNo: '' });
+      setTransactionData({ type: 'credit', amount: '', description: '', invoiceNo: '', date: formatDateToYMD() });
       setAttachedBill(null);
       setShowTransactionModal(false);
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : 'An error occurred';
       Alert.alert('Error', errorMessage);
     }
+  };
+
+  const handleMarkCreditAsPaid = (creditTx: Transaction) => {
+    const memo = creditTx.invoiceNo
+      ? `Payment for Invoice ${creditTx.invoiceNo}`
+      : `Payment for ${creditTx.description || 'Credit purchase'}`;
+
+    const doCreatePayment = async () => {
+      try {
+        const now = new Date();
+        await addDoc(collection(db, 'transactions'), {
+          customerId: selectedCustomer?.id || creditTx.customerId,
+          userId: user?.uid,
+          type: 'payment',
+          amount: creditTx.amount,
+          description: memo,
+          invoiceNo: creditTx.invoiceNo || '',
+          date: now,
+          createdAt: now,
+        });
+        setViewingTransaction(null);
+        Alert.alert(
+          'Payment Recorded! 🎉',
+          `Full payment of ₹${creditTx.amount.toLocaleString('en-IN')} has been recorded and deducted from customer balance.`
+        );
+      } catch (err: any) {
+        Alert.alert('Error', err.message || 'Could not record payment');
+      }
+    };
+
+    Alert.alert(
+      'Mark as Paid',
+      `Record a new payment transaction of ₹${creditTx.amount.toLocaleString('en-IN')} to clear this credit purchase?`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Create Payment', style: 'default', onPress: doCreatePayment },
+      ]
+    );
   };
 
   const deleteTransaction = (transactionId: string) => {
@@ -327,6 +398,7 @@ export default function CustomersScreen() {
       amount: transaction.amount.toString(),
       description: transaction.description,
       invoiceNo: transaction.invoiceNo || '',
+      date: formatDateToYMD(transaction.date),
     });
     setAttachedBill(
       transaction.billAttachment ||
@@ -391,7 +463,7 @@ export default function CustomersScreen() {
 
   // Filter transactions by selected date range
   const filteredTransactions = transactions.filter((t) =>
-    isDateInRange(t.date, dateFilter)
+    isDateInRange(t.date, dateFilter, customStart, customEnd)
   );
 
   const calculateCustomerBalance = (items: Transaction[]) => {
@@ -500,9 +572,9 @@ export default function CustomersScreen() {
                 {
                   color:
                     totalBalance > 0
-                      ? colors.secondary
+                      ? (isDark ? '#FBBF24' : '#D97706')
                       : totalBalance < 0
-                      ? colors.danger
+                      ? (isDark ? '#34D399' : '#15803D')
                       : colors.textSecondary,
                 },
               ]}
@@ -515,9 +587,9 @@ export default function CustomersScreen() {
                 {
                   backgroundColor:
                     totalBalance > 0
-                      ? colors.cardVendor
+                      ? (isDark ? '#451A03' : '#FEF9C3')
                       : totalBalance < 0
-                      ? colors.dangerBg
+                      ? (isDark ? '#064E3B' : '#DCFCE7')
                       : colors.surfaceSecondary,
                 },
               ]}
@@ -528,17 +600,18 @@ export default function CustomersScreen() {
                   {
                     color:
                       totalBalance > 0
-                        ? colors.secondary
+                        ? (isDark ? '#FDE047' : '#92400E')
                         : totalBalance < 0
-                        ? colors.danger
+                        ? (isDark ? '#86EFAC' : '#166534')
                         : colors.textSecondary,
+                    fontWeight: '700',
                   },
                 ]}
               >
                 {totalBalance > 0
-                  ? '⬆ Customer Owes You'
+                  ? '⏳ Customer Credit (Udhar)'
                   : totalBalance < 0
-                  ? '⬇ You Owe Customer'
+                  ? '✔ Advance Payment'
                   : '✔ Balance Settled'}
               </Text>
             </View>
@@ -615,6 +688,57 @@ export default function CustomersScreen() {
             </ScrollView>
           </View>
 
+          {/* Custom Period Picker Section (Visible when 'custom' is selected) */}
+          {dateFilter === 'custom' && (
+            <View style={[styles.customPeriodCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
+              <View style={styles.customPeriodHeader}>
+                <Text style={[styles.customPeriodTitle, { color: colors.text }]}>
+                  📅 Custom Audit Period
+                </Text>
+                <TouchableOpacity
+                  onPress={() => {
+                    setCustomStart('');
+                    setCustomEnd('');
+                  }}
+                >
+                  <Text style={[styles.customPeriodPreset, { color: colors.primary }]}>
+                    Reset Dates
+                  </Text>
+                </TouchableOpacity>
+              </View>
+
+              <View style={styles.customDateInputsRow}>
+                <View style={styles.dateInputCol}>
+                  <Text style={[styles.dateInputLabel, { color: colors.textSecondary }]}>From Date</Text>
+                  <TextInput
+                    style={[
+                      styles.dateInput,
+                      { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
+                    ]}
+                    placeholder="YYYY-MM-DD"
+                    value={customStart}
+                    onChangeText={setCustomStart}
+                    placeholderTextColor="#999"
+                  />
+                </View>
+
+                <View style={styles.dateInputCol}>
+                  <Text style={[styles.dateInputLabel, { color: colors.textSecondary }]}>To Date</Text>
+                  <TextInput
+                    style={[
+                      styles.dateInput,
+                      { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
+                    ]}
+                    placeholder="YYYY-MM-DD"
+                    value={customEnd}
+                    onChangeText={setCustomEnd}
+                    placeholderTextColor="#999"
+                  />
+                </View>
+              </View>
+            </View>
+          )}
+
           {/* Ledger Section Header */}
           <View style={styles.ledgerHeader}>
             <View>
@@ -628,7 +752,7 @@ export default function CustomersScreen() {
               onPress={() => {
                 setEditingTransactionId(null);
                 setAttachedBill(null);
-                setTransactionData({ type: 'credit', amount: '', description: '', invoiceNo: '' });
+                setTransactionData({ type: 'credit', amount: '', description: '', invoiceNo: '', date: formatDateToYMD() });
                 setShowTransactionModal(true);
               }}
             >
@@ -655,7 +779,10 @@ export default function CustomersScreen() {
                       {
                         backgroundColor: colors.card,
                         borderLeftColor:
-                          item.type === 'credit' ? colors.secondary : colors.purple,
+                          item.type === 'credit'
+                            ? (isDark ? '#F59E0B' : '#EAB308')
+                            : (isDark ? '#10B981' : '#059669'),
+                        borderLeftWidth: 5,
                       },
                     ]}
                     onPress={() => setViewingTransaction(item)}
@@ -681,7 +808,17 @@ export default function CustomersScreen() {
                       </View>
                       <Text style={[styles.transactionDate, { color: colors.textSecondary }]}>
                         {formatDate(item.date)} &bull;{' '}
-                        {item.type === 'credit' ? 'Credit Purchase' : 'Payment Received'}
+                        <Text
+                          style={{
+                            fontWeight: '700',
+                            color:
+                              item.type === 'credit'
+                                ? (isDark ? '#FBBF24' : '#B45309')
+                                : (isDark ? '#34D399' : '#15803D'),
+                          }}
+                        >
+                          {item.type === 'credit' ? '⏳ Credit Purchase (Udhar)' : '✔ Payment Received'}
+                        </Text>
                       </Text>
                     </View>
                     <Text
@@ -689,7 +826,9 @@ export default function CustomersScreen() {
                         styles.transactionAmount,
                         {
                           color:
-                            item.type === 'credit' ? colors.secondary : colors.purple,
+                            item.type === 'credit'
+                              ? (isDark ? '#FBBF24' : '#B45309')
+                              : (isDark ? '#34D399' : '#15803D'),
                         },
                       ]}
                     >
@@ -743,20 +882,38 @@ export default function CustomersScreen() {
                         {
                           backgroundColor:
                             viewingTransaction.type === 'credit'
-                              ? colors.cardVendor
-                              : colors.cardCustomer,
+                              ? (isDark ? '#451A03' : '#FEF9C3')
+                              : (isDark ? '#064E3B' : '#DCFCE7'),
                           borderColor:
-                            viewingTransaction.type === 'credit' ? colors.secondary : colors.purple,
+                            viewingTransaction.type === 'credit'
+                              ? (isDark ? '#D97706' : '#F59E0B')
+                              : (isDark ? '#059669' : '#10B981'),
                         },
                       ]}
                     >
-                      <Text style={[styles.detailHeroLabel, { color: colors.textSecondary }]}>
-                        {viewingTransaction.type === 'credit' ? 'PURCHASE / CREDIT' : 'PAYMENT RECEIVED'}
+                      <Text
+                        style={[
+                          styles.detailHeroLabel,
+                          {
+                            color:
+                              viewingTransaction.type === 'credit'
+                                ? (isDark ? '#FDE047' : '#92400E')
+                                : (isDark ? '#86EFAC' : '#166534'),
+                            fontWeight: '700',
+                          },
+                        ]}
+                      >
+                        {viewingTransaction.type === 'credit' ? '⏳ CUSTOMER CREDIT (UDHAR)' : '✔ PAYMENT RECEIVED'}
                       </Text>
                       <Text
                         style={[
                           styles.detailHeroAmount,
-                          { color: viewingTransaction.type === 'credit' ? colors.secondary : colors.purple },
+                          {
+                            color:
+                              viewingTransaction.type === 'credit'
+                                ? (isDark ? '#FBBF24' : '#B45309')
+                                : (isDark ? '#34D399' : '#15803D'),
+                          },
                         ]}
                       >
                         {viewingTransaction.type === 'credit' ? '+' : '-'} ₹ {viewingTransaction.amount.toLocaleString('en-IN')}
@@ -811,12 +968,14 @@ export default function CustomersScreen() {
                         style={[
                           styles.detailValue,
                           {
-                            color: viewingTransaction.type === 'credit' ? colors.secondary : colors.purple,
-                            fontWeight: '600',
+                            color: viewingTransaction.type === 'credit'
+                              ? (isDark ? '#FBBF24' : '#B45309')
+                              : (isDark ? '#34D399' : '#15803D'),
+                            fontWeight: '700',
                           },
                         ]}
                       >
-                        {viewingTransaction.type === 'credit' ? 'Credit (Customer owes this)' : 'Payment (Customer paid)'}
+                        {viewingTransaction.type === 'credit' ? '⏳ Credit (Customer owes this)' : '✔ Payment (Customer paid)'}
                       </Text>
                     </View>
 
@@ -945,6 +1104,22 @@ export default function CustomersScreen() {
                     <View style={{ height: 10 }} />
                   </ScrollView>
 
+                  {/* Mark as Paid Quick Action for Credit Invoices/Udhar */}
+                  {viewingTransaction.type === 'credit' && (
+                    <TouchableOpacity
+                      style={[
+                        styles.markPaidBtn,
+                        { backgroundColor: isDark ? '#065F46' : '#10B981' },
+                      ]}
+                      onPress={() => handleMarkCreditAsPaid(viewingTransaction)}
+                      activeOpacity={0.8}
+                    >
+                      <Text style={styles.markPaidBtnText}>
+                        💰 Record Payment (Mark as Paid - ₹{viewingTransaction.amount.toLocaleString('en-IN')})
+                      </Text>
+                    </TouchableOpacity>
+                  )}
+
                   {/* Action Buttons: Edit, Delete */}
                   <View style={styles.detailActionRow}>
                     <TouchableOpacity
@@ -980,72 +1155,80 @@ export default function CustomersScreen() {
 
         {/* Edit Customer Details Modal */}
         <Modal visible={showEditCustomerModal} transparent animationType="slide">
-          <View style={[styles.modalOverlay, { backgroundColor: colors.modalOverlay }]}>
+          <KeyboardAvoidingView
+            behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+            style={[styles.modalOverlay, { backgroundColor: colors.modalOverlay }]}
+          >
             <View style={[styles.modalContent, { backgroundColor: colors.surface }]}>
-              <Text style={[styles.modalTitle, { color: colors.text }]}>Edit Customer Details</Text>
-              <Text style={[styles.modalSubtitle, { color: colors.textSecondary }]}>
-                Modify name, village/place, or phone number.
-              </Text>
+              <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+                <Text style={[styles.modalTitle, { color: colors.text }]}>Edit Customer Details</Text>
+                <Text style={[styles.modalSubtitle, { color: colors.textSecondary }]}>
+                  Modify name, village/place, or phone number.
+                </Text>
 
-              <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>Customer / Business Name *</Text>
-              <TextInput
-                style={[
-                  styles.input,
-                  { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
-                ]}
-                placeholder="Customer Name *"
-                value={editCustomerData.name}
-                onChangeText={(text) => setEditCustomerData({ ...editCustomerData, name: text })}
-                placeholderTextColor="#999"
-              />
+                <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>Customer / Business Name *</Text>
+                <TextInput
+                  style={[
+                    styles.input,
+                    { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
+                  ]}
+                  placeholder="Customer Name *"
+                  value={editCustomerData.name}
+                  onChangeText={(text) => setEditCustomerData({ ...editCustomerData, name: text })}
+                  placeholderTextColor="#999"
+                />
 
-              <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>Place / Village Name</Text>
-              <TextInput
-                style={[
-                  styles.input,
-                  { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
-                ]}
-                placeholder="e.g. Rampur, Main Market, Sector 4"
-                value={editCustomerData.place}
-                onChangeText={(text) => setEditCustomerData({ ...editCustomerData, place: text })}
-                placeholderTextColor="#999"
-              />
+                <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>Place / Village Name</Text>
+                <TextInput
+                  style={[
+                    styles.input,
+                    { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
+                  ]}
+                  placeholder="e.g. Rampur, Main Market, Sector 4"
+                  value={editCustomerData.place}
+                  onChangeText={(text) => setEditCustomerData({ ...editCustomerData, place: text })}
+                  placeholderTextColor="#999"
+                />
 
-              <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>Phone Number</Text>
-              <TextInput
-                style={[
-                  styles.input,
-                  { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
-                ]}
-                placeholder="Phone Number (e.g. 9876543210)"
-                value={editCustomerData.phone}
-                onChangeText={(text) => setEditCustomerData({ ...editCustomerData, phone: text })}
-                keyboardType="phone-pad"
-                placeholderTextColor="#999"
-              />
+                <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>Phone Number</Text>
+                <TextInput
+                  style={[
+                    styles.input,
+                    { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
+                  ]}
+                  placeholder="Phone Number (e.g. 9876543210)"
+                  value={editCustomerData.phone}
+                  onChangeText={(text) => setEditCustomerData({ ...editCustomerData, phone: text })}
+                  keyboardType="phone-pad"
+                  placeholderTextColor="#999"
+                />
 
-              <View style={styles.buttonGroup}>
-                <TouchableOpacity
-                  style={[styles.cancelButton, { backgroundColor: colors.surfaceSecondary }]}
-                  onPress={() => setShowEditCustomerModal(false)}
-                >
-                  <Text style={[styles.cancelButtonText, { color: colors.text }]}>Cancel</Text>
-                </TouchableOpacity>
+                <View style={styles.buttonGroup}>
+                  <TouchableOpacity
+                    style={[styles.cancelButton, { backgroundColor: colors.surfaceSecondary }]}
+                    onPress={() => setShowEditCustomerModal(false)}
+                  >
+                    <Text style={[styles.cancelButtonText, { color: colors.text }]}>Cancel</Text>
+                  </TouchableOpacity>
 
-                <TouchableOpacity
-                  style={[styles.submitButton, { backgroundColor: colors.primary }]}
-                  onPress={handleSaveCustomerDetails}
-                >
-                  <Text style={styles.submitButtonText}>Update Details</Text>
-                </TouchableOpacity>
-              </View>
+                  <TouchableOpacity
+                    style={[styles.submitButton, { backgroundColor: colors.primary }]}
+                    onPress={handleSaveCustomerDetails}
+                  >
+                    <Text style={styles.submitButtonText}>Update Details</Text>
+                  </TouchableOpacity>
+                </View>
+              </ScrollView>
             </View>
-          </View>
+          </KeyboardAvoidingView>
         </Modal>
 
         {/* Add/Edit Transaction Modal */}
         <Modal visible={showTransactionModal} transparent animationType="slide">
-          <View style={[styles.modalOverlay, { backgroundColor: colors.modalOverlay }]}>
+          <KeyboardAvoidingView
+            behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+            style={[styles.modalOverlay, { backgroundColor: colors.modalOverlay }]}
+          >
             <View style={[styles.modalContent, { backgroundColor: colors.surface, maxHeight: '90%' }]}>
               <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
                 <Text style={[styles.modalTitle, { color: colors.text }]}>
@@ -1059,8 +1242,8 @@ export default function CustomersScreen() {
                       styles.typeButton,
                       { borderColor: colors.border },
                       transactionData.type === 'credit' && {
-                        backgroundColor: colors.primary,
-                        borderColor: colors.primary,
+                        backgroundColor: '#EAB308',
+                        borderColor: '#CA8A04',
                       },
                     ]}
                     onPress={() => setTransactionData({ ...transactionData, type: 'credit' })}
@@ -1069,10 +1252,10 @@ export default function CustomersScreen() {
                       style={[
                         styles.typeButtonText,
                         { color: colors.text },
-                        transactionData.type === 'credit' && { color: '#fff', fontWeight: 'bold' },
+                        transactionData.type === 'credit' && { color: '#78350F', fontWeight: 'bold' },
                       ]}
                     >
-                      + Purchase / Credit
+                      ⏳ Purchase / Credit (Udhar)
                     </Text>
                   </TouchableOpacity>
 
@@ -1081,8 +1264,8 @@ export default function CustomersScreen() {
                       styles.typeButton,
                       { borderColor: colors.border },
                       transactionData.type === 'payment' && {
-                        backgroundColor: colors.secondary,
-                        borderColor: colors.secondary,
+                        backgroundColor: '#10B981',
+                        borderColor: '#059669',
                       },
                     ]}
                     onPress={() => setTransactionData({ ...transactionData, type: 'payment' })}
@@ -1094,9 +1277,24 @@ export default function CustomersScreen() {
                         transactionData.type === 'payment' && { color: '#fff', fontWeight: 'bold' },
                       ]}
                     >
-                      - Payment Received
+                      ✔ Payment Received
                     </Text>
                   </TouchableOpacity>
+                </View>
+
+                {/* Requirement 9: Editable Transaction Date */}
+                <View style={{ marginBottom: 12 }}>
+                  <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>Transaction Date (YYYY-MM-DD)</Text>
+                  <TextInput
+                    style={[
+                      styles.input,
+                      { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
+                    ]}
+                    placeholder="YYYY-MM-DD (e.g. 2026-11-15)"
+                    value={transactionData.date}
+                    onChangeText={(text) => setTransactionData({ ...transactionData, date: text })}
+                    placeholderTextColor="#999"
+                  />
                 </View>
 
                 <TextInput
@@ -1129,7 +1327,7 @@ export default function CustomersScreen() {
                     styles.input,
                     { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
                   ]}
-                  placeholder="Invoice / Bill No (optional, e.g. INV/2026-27/001)"
+                  placeholder="Invoice / Bill No (optional, e.g. E-INV/2026-27/001)"
                   value={transactionData.invoiceNo}
                   onChangeText={(text) => setTransactionData({ ...transactionData, invoiceNo: text })}
                   placeholderTextColor="#999"
@@ -1150,7 +1348,7 @@ export default function CustomersScreen() {
                       setShowTransactionModal(false);
                       setEditingTransactionId(null);
                       setAttachedBill(null);
-                      setTransactionData({ type: 'credit', amount: '', description: '', invoiceNo: '' });
+                      setTransactionData({ type: 'credit', amount: '', description: '', invoiceNo: '', date: formatDateToYMD() });
                     }}
                   >
                     <Text style={[styles.cancelButtonText, { color: colors.text }]}>Cancel</Text>
@@ -1167,7 +1365,7 @@ export default function CustomersScreen() {
                 </View>
               </ScrollView>
             </View>
-          </View>
+          </KeyboardAvoidingView>
         </Modal>
 
         {/* Invoice Generator Modal for this customer */}
@@ -1250,17 +1448,30 @@ export default function CustomersScreen() {
                         {
                           color:
                             bal > 0
-                              ? colors.secondary
+                              ? (isDark ? '#FBBF24' : '#D97706')
                               : bal < 0
-                              ? colors.danger
+                              ? (isDark ? '#34D399' : '#15803D')
                               : colors.textSecondary,
                         },
                       ]}
                     >
                       {bal !== 0 ? `₹${Math.abs(bal).toLocaleString('en-IN')}` : 'Settled'}
                     </Text>
-                    <Text style={[styles.customerBalanceLabel, { color: colors.textSecondary }]}>
-                      {bal > 0 ? 'Owes' : bal < 0 ? 'Advance' : ''}
+                    <Text
+                      style={[
+                        styles.customerBalanceLabel,
+                        {
+                          color:
+                            bal > 0
+                              ? (isDark ? '#FBBF24' : '#D97706')
+                              : bal < 0
+                              ? (isDark ? '#34D399' : '#15803D')
+                              : colors.textSecondary,
+                          fontWeight: '600',
+                        },
+                      ]}
+                    >
+                      {bal > 0 ? 'Credit (Udhar)' : bal < 0 ? 'Advance' : ''}
                     </Text>
                   </View>
 
@@ -1311,61 +1522,66 @@ export default function CustomersScreen() {
 
       {/* Add Customer Modal */}
       <Modal visible={showAddModal} transparent animationType="slide">
-        <View style={[styles.modalOverlay, { backgroundColor: colors.modalOverlay }]}>
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          style={[styles.modalOverlay, { backgroundColor: colors.modalOverlay }]}
+        >
           <View style={[styles.modalContent, { backgroundColor: colors.surface }]}>
-            <Text style={[styles.modalTitle, { color: colors.text }]}>Add New Customer</Text>
+            <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+              <Text style={[styles.modalTitle, { color: colors.text }]}>Add New Customer</Text>
 
-            <TextInput
-              style={[
-                styles.input,
-                { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
-              ]}
-              placeholder="Customer / Business Name *"
-              value={formData.name}
-              onChangeText={(text) => setFormData({ ...formData, name: text })}
-              placeholderTextColor="#999"
-            />
+              <TextInput
+                style={[
+                  styles.input,
+                  { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
+                ]}
+                placeholder="Customer / Business Name *"
+                value={formData.name}
+                onChangeText={(text) => setFormData({ ...formData, name: text })}
+                placeholderTextColor="#999"
+              />
 
-            <TextInput
-              style={[
-                styles.input,
-                { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
-              ]}
-              placeholder="Place / Village Name (e.g. Rampur, Main Market)"
-              value={formData.place}
-              onChangeText={(text) => setFormData({ ...formData, place: text })}
-              placeholderTextColor="#999"
-            />
+              <TextInput
+                style={[
+                  styles.input,
+                  { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
+                ]}
+                placeholder="Place / Village Name (e.g. Rampur, Main Market)"
+                value={formData.place}
+                onChangeText={(text) => setFormData({ ...formData, place: text })}
+                placeholderTextColor="#999"
+              />
 
-            <TextInput
-              style={[
-                styles.input,
-                { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
-              ]}
-              placeholder="Phone Number (e.g. 9876543210)"
-              value={formData.phone}
-              onChangeText={(text) => setFormData({ ...formData, phone: text })}
-              keyboardType="phone-pad"
-              placeholderTextColor="#999"
-            />
+              <TextInput
+                style={[
+                  styles.input,
+                  { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
+                ]}
+                placeholder="Phone Number (e.g. 9876543210)"
+                value={formData.phone}
+                onChangeText={(text) => setFormData({ ...formData, phone: text })}
+                keyboardType="phone-pad"
+                placeholderTextColor="#999"
+              />
 
-            <View style={styles.buttonGroup}>
-              <TouchableOpacity
-                style={[styles.cancelButton, { backgroundColor: colors.surfaceSecondary }]}
-                onPress={() => setShowAddModal(false)}
-              >
-                <Text style={[styles.cancelButtonText, { color: colors.text }]}>Cancel</Text>
-              </TouchableOpacity>
+              <View style={styles.buttonGroup}>
+                <TouchableOpacity
+                  style={[styles.cancelButton, { backgroundColor: colors.surfaceSecondary }]}
+                  onPress={() => setShowAddModal(false)}
+                >
+                  <Text style={[styles.cancelButtonText, { color: colors.text }]}>Cancel</Text>
+                </TouchableOpacity>
 
-              <TouchableOpacity
-                style={[styles.submitButton, { backgroundColor: colors.primary }]}
-                onPress={addCustomer}
-              >
-                <Text style={styles.submitButtonText}>Save Customer</Text>
-              </TouchableOpacity>
-            </View>
+                <TouchableOpacity
+                  style={[styles.submitButton, { backgroundColor: colors.primary }]}
+                  onPress={addCustomer}
+                >
+                  <Text style={styles.submitButtonText}>Save Customer</Text>
+                </TouchableOpacity>
+              </View>
+            </ScrollView>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
 
       {/* Edit Customer Modal in Directory view */}
@@ -1975,5 +2191,58 @@ const styles = StyleSheet.create({
   invoicePillText: {
     fontSize: 11,
     fontWeight: '600',
+  },
+  customPeriodCard: {
+    marginHorizontal: 16,
+    marginBottom: 12,
+    padding: 12,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  customPeriodHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 8,
+  },
+  customPeriodTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  customPeriodPreset: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  customDateInputsRow: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  dateInputCol: {
+    flex: 1,
+  },
+  dateInputLabel: {
+    fontSize: 11,
+    fontWeight: '600',
+    marginBottom: 4,
+  },
+  dateInput: {
+    borderWidth: 1,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 6,
+    fontSize: 13,
+  },
+  markPaidBtn: {
+    paddingVertical: 13,
+    paddingHorizontal: 16,
+    borderRadius: 8,
+    alignItems: 'center',
+    marginBottom: 10,
+    elevation: 2,
+  },
+  markPaidBtnText: {
+    color: '#fff',
+    fontWeight: '700',
+    fontSize: 14,
   },
 });

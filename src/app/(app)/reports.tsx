@@ -6,10 +6,19 @@ import {
   TextInput,
   TouchableOpacity,
   Alert,
+  Modal,
 } from 'react-native';
 import { useState, useEffect, useContext } from 'react';
 import { db } from '../../firebaseConfig';
-import { collection, query, where, onSnapshot } from 'firebase/firestore';
+import {
+  collection,
+  query,
+  where,
+  onSnapshot,
+  doc,
+  updateDoc,
+  deleteDoc,
+} from 'firebase/firestore';
 import { AuthContext } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
 import { useBusiness } from '../../context/BusinessContext';
@@ -19,10 +28,12 @@ import {
   DateRange,
   isDateInRange,
   formatDate,
+  getTransactionTimestamp,
 } from '../../utils/dateFilters';
 
 interface TransactionReport {
   id: string;
+  transactionId?: string;
   source: 'customer' | 'vendor' | 'quick_payment';
   name: string;
   type: string;
@@ -32,6 +43,12 @@ interface TransactionReport {
   invoiceNo?: string;
   billAttachment?: any;
   invoicePhoto?: string;
+}
+
+function generateReportFilename(prefix = 'Credit_Ledger_Report') {
+  const now = new Date();
+  const dateStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  return `${prefix}_${dateStr}`;
 }
 
 export default function ReportsScreen() {
@@ -48,6 +65,18 @@ export default function ReportsScreen() {
   const [searchQuery, setSearchQuery] = useState('');
   const [sourceFilter, setSourceFilter] = useState<'all' | 'customer' | 'vendor' | 'payment'>('all');
   const [dateFilter, setDateFilter] = useState<DateRange>('all');
+  const [customStart, setCustomStart] = useState('');
+  const [customEnd, setCustomEnd] = useState('');
+
+  // Export action modal
+  const [showExportModal, setShowExportModal] = useState(false);
+
+  // Quick Payment Edit/Delete Modal
+  const [selectedQuickPayment, setSelectedQuickPayment] = useState<any | null>(null);
+  const [editPaymentName, setEditPaymentName] = useState('');
+  const [editPaymentAmount, setEditPaymentAmount] = useState('');
+  const [editPaymentDesc, setEditPaymentDesc] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
 
   // Load customer and vendor name lookup maps
   useEffect(() => {
@@ -137,6 +166,7 @@ export default function ReportsScreen() {
     })),
     ...rawQuickPayments.map((t) => ({
       id: t.id,
+      transactionId: t.transactionId,
       source: 'quick_payment' as const,
       name: t.customerName || 'Quick Payment',
       type: 'payment',
@@ -145,12 +175,15 @@ export default function ReportsScreen() {
       date: t.date,
     })),
   ].sort((a, b) => {
-    const aTime = a.date?.seconds || (a.date instanceof Date ? a.date.getTime() / 1000 : 0);
-    const bTime = b.date?.seconds || (b.date instanceof Date ? b.date.getTime() / 1000 : 0);
-    return bTime - aTime;
+    const aTime = getTransactionTimestamp(a);
+    const bTime = getTransactionTimestamp(b);
+    if (bTime !== aTime) {
+      return bTime - aTime;
+    }
+    return (b.id || '').localeCompare(a.id || '');
   });
 
-  // Apply filters (search, source, date range)
+  // Apply filters (search, source, date range with optional custom bounds)
   const filteredTransactions = allTransactions.filter((t) => {
     // Search query filter
     if (searchQuery.trim()) {
@@ -169,7 +202,7 @@ export default function ReportsScreen() {
     if (sourceFilter === 'payment' && t.type !== 'payment') return false;
 
     // Date range filter
-    if (!isDateInRange(t.date, dateFilter)) return false;
+    if (!isDateInRange(t.date, dateFilter, customStart, customEnd)) return false;
 
     return true;
   });
@@ -193,6 +226,7 @@ export default function ReportsScreen() {
 
   // Export handlers
   const handleExportPDF = async () => {
+    setShowExportModal(false);
     if (filteredTransactions.length === 0) {
       Alert.alert('Notice', 'No transactions to export for the selected filter.');
       return;
@@ -206,6 +240,7 @@ export default function ReportsScreen() {
   };
 
   const handleExportExcel = async () => {
+    setShowExportModal(false);
     if (filteredTransactions.length === 0) {
       Alert.alert('Notice', 'No transactions to export for the selected filter.');
       return;
@@ -234,7 +269,7 @@ export default function ReportsScreen() {
     ]);
 
     await exportExcel(
-      `credit_ledger_report_${Date.now()}`,
+      generateReportFilename('Credit_Ledger_Report'),
       headers,
       rows,
       'Audit_Report'
@@ -242,6 +277,7 @@ export default function ReportsScreen() {
   };
 
   const handleExportCSV = async () => {
+    setShowExportModal(false);
     if (filteredTransactions.length === 0) {
       Alert.alert('Notice', 'No transactions to export for the selected filter.');
       return;
@@ -258,13 +294,101 @@ export default function ReportsScreen() {
       t.description,
     ]);
 
-    await exportCSV(`credit_ledger_report_${Date.now()}`, headers, rows);
+    await exportCSV(generateReportFilename('Credit_Ledger_Report'), headers, rows);
+  };
+
+  // Quick Payment Edit / Delete actions
+  const openEditQuickPayment = (item: TransactionReport) => {
+    setSelectedQuickPayment(item);
+    setEditPaymentName(item.name);
+    setEditPaymentAmount(item.amount.toString());
+    setEditPaymentDesc(item.description);
+  };
+
+  const handleSaveQuickPayment = async () => {
+    if (!selectedQuickPayment) return;
+    if (!editPaymentName.trim() || !editPaymentAmount.trim()) {
+      Alert.alert('Required', 'Please enter customer name and amount');
+      return;
+    }
+    const parsed = parseFloat(editPaymentAmount);
+    if (isNaN(parsed) || parsed <= 0) {
+      Alert.alert('Invalid', 'Please enter a valid amount');
+      return;
+    }
+
+    setSavingEdit(true);
+    try {
+      await updateDoc(doc(db, 'quick_payments', selectedQuickPayment.id), {
+        customerName: editPaymentName.trim(),
+        amount: parsed,
+        description: editPaymentDesc.trim() || 'Quick payment from dashboard',
+      });
+      if (selectedQuickPayment.transactionId) {
+        try {
+          await updateDoc(doc(db, 'transactions', selectedQuickPayment.transactionId), {
+            customerName: editPaymentName.trim(),
+            amount: parsed,
+            description: editPaymentDesc.trim() || 'Payment received (Quick Record)',
+          });
+        } catch {
+          // Ignore if linked transaction was not found
+        }
+      }
+      setSelectedQuickPayment(null);
+      Alert.alert('Success', 'Quick payment updated successfully');
+    } catch (e: any) {
+      Alert.alert('Error', e.message || 'Failed to update payment');
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const handleDeleteQuickPayment = () => {
+    if (!selectedQuickPayment) return;
+    Alert.alert(
+      'Delete Quick Payment',
+      `Are you sure you want to delete the payment of ₹ ${selectedQuickPayment.amount} for "${selectedQuickPayment.name}"?`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              await deleteDoc(doc(db, 'quick_payments', selectedQuickPayment.id));
+              if (selectedQuickPayment.transactionId) {
+                try {
+                  await deleteDoc(doc(db, 'transactions', selectedQuickPayment.transactionId));
+                } catch {
+                  // Ignore if linked transaction already deleted
+                }
+              }
+              setSelectedQuickPayment(null);
+              Alert.alert('Deleted', 'Payment record has been removed.');
+            } catch (e: any) {
+              Alert.alert('Error', e.message || 'Failed to delete payment');
+            }
+          },
+        },
+      ]
+    );
+  };
+
+  // Indian Financial Year calculation helper
+  const setIndianFinancialYear = () => {
+    const now = new Date();
+    const currentYear = now.getFullYear();
+    const startYear = now.getMonth() >= 3 ? currentYear : currentYear - 1;
+    const endYear = startYear + 1;
+    setCustomStart(`${startYear}-04-01`);
+    setCustomEnd(`${endYear}-03-31`);
   };
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
       <ScrollView style={styles.content} showsVerticalScrollIndicator={false}>
-        {/* Top Control Bar: Search & Export Buttons */}
+        {/* Top Control Bar: Search & Single Unified Export Button */}
         <View style={styles.topControlSection}>
           <TextInput
             style={[
@@ -277,28 +401,14 @@ export default function ReportsScreen() {
             placeholderTextColor="#999"
           />
 
-          <View style={styles.exportButtonGroup}>
-            <TouchableOpacity
-              style={[styles.exportBtn, { backgroundColor: '#107C41' }]}
-              onPress={handleExportExcel}
-            >
-              <Text style={styles.exportBtnText}>📊 Export Excel (.xlsx)</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={[styles.exportBtn, { backgroundColor: colors.primary }]}
-              onPress={handleExportPDF}
-            >
-              <Text style={styles.exportBtnText}>📄 PDF</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={[styles.exportBtn, { backgroundColor: colors.secondary }]}
-              onPress={handleExportCSV}
-            >
-              <Text style={styles.exportBtnText}>📑 CSV</Text>
-            </TouchableOpacity>
-          </View>
+          {/* Unified Export Button */}
+          <TouchableOpacity
+            style={[styles.exportUnifiedBtn, { backgroundColor: colors.primary }]}
+            onPress={() => setShowExportModal(true)}
+            activeOpacity={0.8}
+          >
+            <Text style={styles.exportUnifiedBtnText}>📤 Export Report (Excel / PDF / CSV)</Text>
+          </TouchableOpacity>
         </View>
 
         {/* Source Filter Tabs */}
@@ -411,18 +521,101 @@ export default function ReportsScreen() {
           </ScrollView>
         </View>
 
+        {/* Custom Period Picker Section (Visible when 'custom' is selected) */}
+        {dateFilter === 'custom' && (
+          <View style={[styles.customPeriodCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
+            <View style={styles.customPeriodHeader}>
+              <Text style={[styles.customPeriodTitle, { color: colors.text }]}>
+                📅 Custom Audit Period
+              </Text>
+              <TouchableOpacity onPress={setIndianFinancialYear}>
+                <Text style={[styles.customPeriodPreset, { color: colors.primary }]}>
+                  ⚡ Current FY (Apr-Mar)
+                </Text>
+              </TouchableOpacity>
+            </View>
+
+            <View style={styles.customDateInputsRow}>
+              <View style={styles.dateInputCol}>
+                <Text style={[styles.dateInputLabel, { color: colors.textSecondary }]}>From Date</Text>
+                <TextInput
+                  style={[
+                    styles.dateInput,
+                    { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
+                  ]}
+                  placeholder="YYYY-MM-DD"
+                  value={customStart}
+                  onChangeText={setCustomStart}
+                  placeholderTextColor="#999"
+                />
+              </View>
+
+              <View style={styles.dateInputCol}>
+                <Text style={[styles.dateInputLabel, { color: colors.textSecondary }]}>To Date</Text>
+                <TextInput
+                  style={[
+                    styles.dateInput,
+                    { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
+                  ]}
+                  placeholder="YYYY-MM-DD"
+                  value={customEnd}
+                  onChangeText={setCustomEnd}
+                  placeholderTextColor="#999"
+                />
+              </View>
+            </View>
+
+            {/* Quick shortcuts */}
+            <View style={styles.quickShortcutsRow}>
+              <TouchableOpacity
+                style={[styles.shortcutBtn, { backgroundColor: colors.surfaceSecondary }]}
+                onPress={() => {
+                  const now = new Date();
+                  const start = new Date(now.getFullYear(), now.getMonth(), 1);
+                  setCustomStart(start.toISOString().split('T')[0]);
+                  setCustomEnd(now.toISOString().split('T')[0]);
+                }}
+              >
+                <Text style={[styles.shortcutText, { color: colors.text }]}>Month to Date</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[styles.shortcutBtn, { backgroundColor: colors.surfaceSecondary }]}
+                onPress={() => {
+                  const now = new Date();
+                  const start = new Date(now.getTime() - 90 * 24 * 60 * 60 * 1000);
+                  setCustomStart(start.toISOString().split('T')[0]);
+                  setCustomEnd(now.toISOString().split('T')[0]);
+                }}
+              >
+                <Text style={[styles.shortcutText, { color: colors.text }]}>Last 90 Days</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[styles.shortcutBtn, { backgroundColor: colors.surfaceSecondary }]}
+                onPress={() => {
+                  setCustomStart('');
+                  setCustomEnd('');
+                }}
+              >
+                <Text style={[styles.shortcutText, { color: colors.textSecondary }]}>Clear</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        )}
+
         {/* Summary Metric Cards */}
         <View style={styles.summarySection}>
           <View
             style={[
               styles.summaryCard,
-              { backgroundColor: colors.card, borderColor: colors.border },
+              { backgroundColor: colors.card, borderColor: '#F59E0B' },
             ]}
           >
             <Text style={[styles.summaryLabel, { color: colors.textSecondary }]}>
               Customer Credits
             </Text>
-            <Text style={[styles.summaryAmount, { color: colors.secondary }]}>
+            <Text style={[styles.summaryAmount, { color: '#B45309' }]}>
               ₹ {totals.totalCredit.toLocaleString('en-IN')}
             </Text>
           </View>
@@ -430,7 +623,7 @@ export default function ReportsScreen() {
           <View
             style={[
               styles.summaryCard,
-              { backgroundColor: colors.card, borderColor: colors.border },
+              { backgroundColor: colors.card, borderColor: colors.accent },
             ]}
           >
             <Text style={[styles.summaryLabel, { color: colors.textSecondary }]}>
@@ -444,19 +637,19 @@ export default function ReportsScreen() {
           <View
             style={[
               styles.summaryCard,
-              { backgroundColor: colors.card, borderColor: colors.border },
+              { backgroundColor: colors.card, borderColor: '#10B981' },
             ]}
           >
             <Text style={[styles.summaryLabel, { color: colors.textSecondary }]}>
-              Total Payments
+              Payments Received
             </Text>
-            <Text style={[styles.summaryAmount, { color: colors.purple }]}>
+            <Text style={[styles.summaryAmount, { color: '#15803D' }]}>
               ₹ {totals.totalPayment.toLocaleString('en-IN')}
             </Text>
           </View>
         </View>
 
-        {/* Transactions List */}
+        {/* Transactions Audit List */}
         <View style={styles.section}>
           <View style={styles.listHeaderRow}>
             <Text style={[styles.sectionTitle, { color: colors.text }]}>
@@ -475,13 +668,57 @@ export default function ReportsScreen() {
             </View>
           ) : (
             filteredTransactions.map((item) => {
+              // Color coding based on user request:
+              // Payment Received = Green (#10B981)
+              // Customer Credit = Yellow/Amber (#EAB308)
+              const isPayment = item.type === 'payment';
+              const isCustomerCredit = item.source === 'customer' && item.type === 'credit';
+              const isVendorDebit = item.source === 'vendor' && item.type === 'debit';
+
+              let borderColor = colors.border;
+              let amountColor = colors.text;
+              let typeBadgeBg = colors.surfaceSecondary;
+              let typeBadgeText = colors.text;
+              let typeLabel = item.type.toUpperCase();
+
+              if (isPayment) {
+                borderColor = '#10B981';
+                amountColor = '#15803D';
+                typeBadgeBg = isDark ? '#064E3B' : '#DCFCE7';
+                typeBadgeText = '#15803D';
+                typeLabel = '✔ Payment Received';
+              } else if (isCustomerCredit) {
+                borderColor = '#EAB308';
+                amountColor = '#B45309';
+                typeBadgeBg = isDark ? '#451A03' : '#FEF9C3';
+                typeBadgeText = '#B45309';
+                typeLabel = '⏳ Credit (Udhar)';
+              } else if (isVendorDebit) {
+                borderColor = colors.accent;
+                amountColor = colors.accent;
+                typeBadgeBg = isDark ? '#3D2010' : '#FFEDD5';
+                typeBadgeText = colors.accent;
+                typeLabel = '📦 Vendor Purchase';
+              }
+
               return (
-                <View
+                <TouchableOpacity
                   key={item.id}
                   style={[
                     styles.transactionCard,
-                    { backgroundColor: colors.card, borderColor: colors.border },
+                    {
+                      backgroundColor: colors.card,
+                      borderColor: colors.border,
+                      borderLeftColor: borderColor,
+                      borderLeftWidth: 5,
+                    },
                   ]}
+                  activeOpacity={item.source === 'quick_payment' ? 0.7 : 1}
+                  onPress={() => {
+                    if (item.source === 'quick_payment') {
+                      openEditQuickPayment(item);
+                    }
+                  }}
                 >
                   <View style={styles.transactionHeader}>
                     <View style={{ flex: 1, marginRight: 8 }}>
@@ -506,64 +743,60 @@ export default function ReportsScreen() {
                         {item.description}
                       </Text>
                     </View>
-                    <View
-                      style={[
-                        styles.sourceTag,
-                        {
-                          backgroundColor:
-                            item.source === 'quick_payment'
-                              ? isDark ? '#3B2E0A' : '#FEF3C7'
-                              : item.source === 'customer'
-                              ? isDark ? '#1E3A5F' : '#DBEAFE'
-                              : isDark ? '#3D2010' : '#FFEDD5',
-                        },
-                      ]}
-                    >
-                      <Text
+
+                    <View style={{ alignItems: 'flex-end', gap: 4 }}>
+                      <View
                         style={[
-                          styles.sourceTagText,
+                          styles.sourceTag,
                           {
-                            color:
+                            backgroundColor:
                               item.source === 'quick_payment'
-                                ? '#D97706'
+                                ? isDark ? '#3B2E0A' : '#FEF3C7'
                                 : item.source === 'customer'
-                                ? colors.primary
-                                : colors.accent,
+                                ? isDark ? '#1E3A5F' : '#DBEAFE'
+                                : isDark ? '#3D2010' : '#FFEDD5',
                           },
                         ]}
                       >
-                        {item.source === 'quick_payment'
-                          ? '⚡ Quick'
-                          : item.source === 'customer'
-                          ? '👥 Customer'
-                          : '🏢 Vendor'}
-                      </Text>
+                        <Text
+                          style={[
+                            styles.sourceTagText,
+                            {
+                              color:
+                                item.source === 'quick_payment'
+                                  ? '#D97706'
+                                  : item.source === 'customer'
+                                  ? colors.primary
+                                  : colors.accent,
+                            },
+                          ]}
+                        >
+                          {item.source === 'quick_payment'
+                            ? '⚡ Quick Pay (Tap to Edit)'
+                            : item.source === 'customer'
+                            ? '👥 Customer'
+                            : '🏢 Vendor'}
+                        </Text>
+                      </View>
+
+                      {/* Type Badge */}
+                      <View style={[styles.typeBadge, { backgroundColor: typeBadgeBg }]}>
+                        <Text style={[styles.typeBadgeText, { color: typeBadgeText }]}>
+                          {typeLabel}
+                        </Text>
+                      </View>
                     </View>
                   </View>
 
                   <View style={styles.transactionFooter}>
                     <Text style={[styles.transactionDate, { color: colors.textSecondary }]}>
-                      {formatDate(item.date)} &bull;{' '}
-                      <Text style={{ textTransform: 'capitalize' }}>{item.type}</Text>
+                      {formatDate(item.date)}
                     </Text>
-                    <Text
-                      style={[
-                        styles.transactionAmount,
-                        {
-                          color:
-                            item.type === 'payment'
-                              ? colors.purple
-                              : item.type === 'credit'
-                              ? colors.secondary
-                              : colors.accent,
-                        },
-                      ]}
-                    >
-                      {item.type === 'payment' ? '- ' : '+ '}₹{' '}
-                      {item.amount.toLocaleString('en-IN')}
+                    <Text style={[styles.transactionAmount, { color: amountColor }]}>
+                      {isPayment ? '- ' : '+ '}₹ {item.amount.toLocaleString('en-IN')}
                     </Text>
                   </View>
-                </View>
+                </TouchableOpacity>
               );
             })
           )}
@@ -571,6 +804,151 @@ export default function ReportsScreen() {
 
         <View style={styles.spacing} />
       </ScrollView>
+
+      {/* Unified Export Format Selection Modal */}
+      <Modal visible={showExportModal} transparent animationType="fade">
+        <View style={[styles.modalOverlay, { backgroundColor: colors.modalOverlay }]}>
+          <View style={[styles.exportModalContent, { backgroundColor: colors.surface }]}>
+            <Text style={[styles.modalTitle, { color: colors.text }]}>
+              📤 Export Audit Report
+            </Text>
+            <Text style={[styles.modalSubtitle, { color: colors.textSecondary }]}>
+              Export {filteredTransactions.length} transaction records in your preferred format:
+            </Text>
+
+            <TouchableOpacity
+              style={[styles.exportOptionCard, { borderColor: '#107C41', backgroundColor: isDark ? '#064E3B20' : '#F0FDF4' }]}
+              onPress={handleExportExcel}
+              activeOpacity={0.8}
+            >
+              <Text style={styles.exportOptionIcon}>📊</Text>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.exportOptionTitle, { color: '#107C41' }]}>
+                  Excel Spreadsheet (.xlsx)
+                </Text>
+                <Text style={[styles.exportOptionDesc, { color: colors.textSecondary }]}>
+                  Detailed spreadsheet with columns, formula-ready values & party names.
+                </Text>
+              </View>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[styles.exportOptionCard, { borderColor: colors.primary, backgroundColor: isDark ? '#1E3A5F20' : '#EFF6FF' }]}
+              onPress={handleExportPDF}
+              activeOpacity={0.8}
+            >
+              <Text style={styles.exportOptionIcon}>📄</Text>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.exportOptionTitle, { color: colors.primary }]}>
+                  PDF Statement Document (.pdf)
+                </Text>
+                <Text style={[styles.exportOptionDesc, { color: colors.textSecondary }]}>
+                  Print-ready statement with your business header, totals & signature area.
+                </Text>
+              </View>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[styles.exportOptionCard, { borderColor: colors.secondary, backgroundColor: isDark ? '#3D201020' : '#FFFBEB' }]}
+              onPress={handleExportCSV}
+              activeOpacity={0.8}
+            >
+              <Text style={styles.exportOptionIcon}>📑</Text>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.exportOptionTitle, { color: colors.secondary }]}>
+                  CSV Spreadsheet File (.csv)
+                </Text>
+                <Text style={[styles.exportOptionDesc, { color: colors.textSecondary }]}>
+                  Standard comma-separated format compatible with all accounting tools.
+                </Text>
+              </View>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[styles.cancelModalBtn, { backgroundColor: colors.surfaceSecondary }]}
+              onPress={() => setShowExportModal(false)}
+            >
+              <Text style={[styles.cancelModalBtnText, { color: colors.text }]}>Cancel</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Edit Quick Payment Modal */}
+      <Modal visible={!!selectedQuickPayment} transparent animationType="slide">
+        <View style={[styles.modalOverlay, { backgroundColor: colors.modalOverlay }]}>
+          <View style={[styles.modalContent, { backgroundColor: colors.surface }]}>
+            <Text style={[styles.modalTitle, { color: colors.text }]}>
+              ✏️ Edit Quick Payment
+            </Text>
+            <Text style={[styles.modalSubtitle, { color: colors.textSecondary }]}>
+              Update or delete this payment transaction.
+            </Text>
+
+            <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>Customer / Party Name *</Text>
+            <TextInput
+              style={[
+                styles.input,
+                { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
+              ]}
+              value={editPaymentName}
+              onChangeText={setEditPaymentName}
+              placeholderTextColor="#999"
+            />
+
+            <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>Payment Amount (₹) *</Text>
+            <TextInput
+              style={[
+                styles.input,
+                { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
+              ]}
+              value={editPaymentAmount}
+              onChangeText={setEditPaymentAmount}
+              keyboardType="decimal-pad"
+              placeholderTextColor="#999"
+            />
+
+            <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>Description / Remarks</Text>
+            <TextInput
+              style={[
+                styles.input,
+                { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
+              ]}
+              value={editPaymentDesc}
+              onChangeText={setEditPaymentDesc}
+              placeholderTextColor="#999"
+            />
+
+            <View style={styles.buttonGroup}>
+              <TouchableOpacity
+                style={[styles.deleteBtn, { backgroundColor: '#FEE2E2', borderColor: '#EF4444' }]}
+                onPress={handleDeleteQuickPayment}
+                disabled={savingEdit}
+              >
+                <Text style={{ color: '#DC2626', fontWeight: 'bold' }}>🗑️ Delete</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[styles.cancelButton, { backgroundColor: colors.surfaceSecondary }]}
+                onPress={() => setSelectedQuickPayment(null)}
+                disabled={savingEdit}
+              >
+                <Text style={[styles.cancelButtonText, { color: colors.text }]}>Cancel</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[styles.submitButton, { backgroundColor: colors.primary }, savingEdit && { opacity: 0.6 }]}
+                onPress={handleSaveQuickPayment}
+                disabled={savingEdit}
+              >
+                <Text style={styles.submitButtonText}>
+                  {savingEdit ? 'Saving...' : 'Save'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -594,23 +972,21 @@ const styles = StyleSheet.create({
     fontSize: 14,
     marginBottom: 10,
   },
-  exportButtonGroup: {
-    flexDirection: 'row',
-    gap: 8,
-    flexWrap: 'wrap',
-  },
-  exportBtn: {
-    flex: 1,
-    minWidth: 95,
-    paddingVertical: 10,
-    paddingHorizontal: 6,
+  exportUnifiedBtn: {
+    paddingVertical: 12,
+    paddingHorizontal: 16,
     borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
+    elevation: 2,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.1,
+    shadowRadius: 2,
   },
-  exportBtnText: {
+  exportUnifiedBtnText: {
     color: '#fff',
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: '700',
   },
   filterSection: {
@@ -631,7 +1007,7 @@ const styles = StyleSheet.create({
     fontWeight: '500',
   },
   dateFilterContainer: {
-    marginBottom: 14,
+    marginBottom: 12,
   },
   dateFilterScroll: {
     paddingHorizontal: 16,
@@ -645,6 +1021,60 @@ const styles = StyleSheet.create({
   },
   datePillText: {
     fontSize: 12,
+    fontWeight: '600',
+  },
+  customPeriodCard: {
+    marginHorizontal: 16,
+    marginBottom: 14,
+    padding: 14,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  customPeriodHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 10,
+  },
+  customPeriodTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  customPeriodPreset: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  customDateInputsRow: {
+    flexDirection: 'row',
+    gap: 10,
+    marginBottom: 10,
+  },
+  dateInputCol: {
+    flex: 1,
+  },
+  dateInputLabel: {
+    fontSize: 11,
+    fontWeight: '600',
+    marginBottom: 4,
+  },
+  dateInput: {
+    borderWidth: 1,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 6,
+    fontSize: 13,
+  },
+  quickShortcutsRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  shortcutBtn: {
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    borderRadius: 6,
+  },
+  shortcutText: {
+    fontSize: 11,
     fontWeight: '600',
   },
   summarySection: {
@@ -705,11 +1135,20 @@ const styles = StyleSheet.create({
   },
   sourceTag: {
     paddingHorizontal: 8,
-    paddingVertical: 4,
+    paddingVertical: 3,
     borderRadius: 4,
   },
   sourceTagText: {
-    fontSize: 11,
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  typeBadge: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 4,
+  },
+  typeBadgeText: {
+    fontSize: 10,
     fontWeight: '700',
   },
   transactionFooter: {
@@ -743,5 +1182,113 @@ const styles = StyleSheet.create({
   invoicePillText: {
     fontSize: 11,
     fontWeight: '600',
+  },
+  modalOverlay: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 20,
+  },
+  exportModalContent: {
+    width: '100%',
+    maxWidth: 420,
+    borderRadius: 16,
+    padding: 22,
+    elevation: 5,
+  },
+  modalTitle: {
+    fontSize: 18,
+    fontWeight: 'bold',
+    marginBottom: 6,
+  },
+  modalSubtitle: {
+    fontSize: 13,
+    marginBottom: 18,
+  },
+  exportOptionCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: 14,
+    borderRadius: 10,
+    borderWidth: 1.5,
+    marginBottom: 12,
+    gap: 12,
+  },
+  exportOptionIcon: {
+    fontSize: 26,
+  },
+  exportOptionTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+    marginBottom: 2,
+  },
+  exportOptionDesc: {
+    fontSize: 11,
+    lineHeight: 15,
+  },
+  cancelModalBtn: {
+    paddingVertical: 12,
+    borderRadius: 8,
+    alignItems: 'center',
+    marginTop: 4,
+  },
+  cancelModalBtnText: {
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  modalContent: {
+    width: '100%',
+    maxWidth: 420,
+    borderRadius: 16,
+    padding: 22,
+    elevation: 5,
+  },
+  fieldLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+    marginBottom: 4,
+    marginTop: 10,
+  },
+  input: {
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 8,
+    fontSize: 14,
+  },
+  buttonGroup: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    gap: 8,
+    marginTop: 20,
+  },
+  cancelButton: {
+    paddingVertical: 10,
+    paddingHorizontal: 16,
+    borderRadius: 8,
+    justifyContent: 'center',
+  },
+  cancelButtonText: {
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  deleteBtn: {
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    borderRadius: 8,
+    borderWidth: 1,
+    justifyContent: 'center',
+    marginRight: 'auto',
+  },
+  submitButton: {
+    paddingVertical: 10,
+    paddingHorizontal: 20,
+    borderRadius: 8,
+    justifyContent: 'center',
+  },
+  submitButtonText: {
+    color: '#fff',
+    fontSize: 14,
+    fontWeight: '700',
   },
 });

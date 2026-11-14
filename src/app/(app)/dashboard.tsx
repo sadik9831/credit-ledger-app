@@ -1,12 +1,33 @@
-import { View, Text, StyleSheet, TouchableOpacity, ScrollView, Modal, TextInput, Alert } from 'react-native';
+import {
+  View,
+  Text,
+  StyleSheet,
+  TouchableOpacity,
+  ScrollView,
+  Modal,
+  TextInput,
+  Alert,
+  Platform,
+  KeyboardAvoidingView,
+} from 'react-native';
 import { useState, useEffect, useContext } from 'react';
 import { db } from '../../firebaseConfig';
-import { collection, query, where, onSnapshot, addDoc } from 'firebase/firestore';
+import {
+  collection,
+  query,
+  where,
+  onSnapshot,
+  addDoc,
+  doc,
+  updateDoc,
+  deleteDoc,
+} from 'firebase/firestore';
 import { AuthContext } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
 import { useBusiness } from '../../context/BusinessContext';
 import { useRouter } from 'expo-router';
 import { InvoiceGeneratorModal } from '../../components/InvoiceGeneratorModal';
+import { formatDate } from '../../utils/dateFilters';
 
 interface Stats {
   totalCustomers: number;
@@ -22,6 +43,17 @@ interface CustomerOption {
   place?: string;
 }
 
+interface QuickPaymentItem {
+  id: string;
+  customerId?: string | null;
+  transactionId?: string | null;
+  customerName: string;
+  amount: number;
+  description: string;
+  date: any;
+  type: string;
+}
+
 export default function DashboardScreen() {
   const { user } = useContext(AuthContext);
   const { colors, isDark } = useTheme();
@@ -35,8 +67,12 @@ export default function DashboardScreen() {
     totalVendorBalance: 0,
   });
   const [customers, setCustomers] = useState<CustomerOption[]>([]);
+  const [recentPayments, setRecentPayments] = useState<QuickPaymentItem[]>([]);
   const [showPaymentModal, setShowPaymentModal] = useState(false);
   const [showInvoiceModal, setShowInvoiceModal] = useState(false);
+  const [editingPaymentId, setEditingPaymentId] = useState<string | null>(null);
+  const [editingPaymentItem, setEditingPaymentItem] = useState<QuickPaymentItem | null>(null);
+
   const [paymentData, setPaymentData] = useState({
     customerName: '',
     amount: '',
@@ -122,11 +158,42 @@ export default function DashboardScreen() {
       }));
     });
 
+    // Fetch quick payments
+    const quickPaymentsQuery = query(
+      collection(db, 'quick_payments'),
+      where('userId', '==', user.uid)
+    );
+
+    const unsubscribeQuick = onSnapshot(quickPaymentsQuery, (snapshot) => {
+      const list: QuickPaymentItem[] = [];
+      snapshot.forEach((d) => {
+        const data = d.data();
+        list.push({
+          id: d.id,
+          customerId: data.customerId,
+          transactionId: data.transactionId,
+          customerName: data.customerName || 'Customer',
+          amount: data.amount || 0,
+          description: data.description || '',
+          date: data.date,
+          type: data.type || 'payment',
+        });
+      });
+      // Sort newest first
+      list.sort((a, b) => {
+        const aT = a.date?.seconds || (a.date instanceof Date ? a.date.getTime() / 1000 : 0);
+        const bT = b.date?.seconds || (b.date instanceof Date ? b.date.getTime() / 1000 : 0);
+        return bT - aT;
+      });
+      setRecentPayments(list.slice(0, 5));
+    });
+
     return () => {
       unsubscribeCustomers();
       unsubscribeVendors();
       unsubscribeCustomerTrans();
       unsubscribeVendorTrans();
+      unsubscribeQuick();
     };
   }, [user]);
 
@@ -134,7 +201,21 @@ export default function DashboardScreen() {
     router.push('/(app)/reports');
   };
 
-  const recordPayment = () => {
+  const openNewPaymentModal = () => {
+    setEditingPaymentItem(null);
+    setEditingPaymentId(null);
+    setPaymentData({ customerName: '', amount: '', description: '' });
+    setShowPaymentModal(true);
+  };
+
+  const openEditPaymentModal = (item: QuickPaymentItem) => {
+    setEditingPaymentItem(item);
+    setEditingPaymentId(item.id);
+    setPaymentData({
+      customerName: item.customerName,
+      amount: item.amount.toString(),
+      description: item.description,
+    });
     setShowPaymentModal(true);
   };
 
@@ -143,28 +224,117 @@ export default function DashboardScreen() {
       Alert.alert('Required', 'Please enter customer name and amount');
       return;
     }
+    const parsedAmount = parseFloat(paymentData.amount);
+    if (isNaN(parsedAmount) || parsedAmount <= 0) {
+      Alert.alert('Invalid', 'Please enter a valid amount');
+      return;
+    }
+
+    const matchedCustomer = customers.find(
+      (c) => c.name.trim().toLowerCase() === paymentData.customerName.trim().toLowerCase()
+    );
 
     try {
-      await addDoc(collection(db, 'quick_payments'), {
-        userId: user?.uid,
-        customerName: paymentData.customerName,
-        type: 'payment',
-        amount: parseFloat(paymentData.amount),
-        description: paymentData.description || 'Quick payment from dashboard',
-        date: new Date(),
-        source: 'dashboard_quick_payment',
-      });
+      if (editingPaymentItem) {
+        await updateDoc(doc(db, 'quick_payments', editingPaymentItem.id), {
+          customerName: paymentData.customerName.trim(),
+          amount: parsedAmount,
+          description: paymentData.description.trim() || 'Quick payment from dashboard',
+        });
 
-      Alert.alert(
-        'Payment Recorded',
-        'Quick payment recorded successfully! It will appear in your Reports audit trail.'
-      );
+        if (editingPaymentItem.transactionId) {
+          try {
+            await updateDoc(doc(db, 'transactions', editingPaymentItem.transactionId), {
+              customerName: paymentData.customerName.trim(),
+              amount: parsedAmount,
+              description: paymentData.description.trim() || 'Payment received (Quick Record)',
+            });
+          } catch (e) {
+            console.log('Linked transaction not found or already removed:', e);
+          }
+        }
+        Alert.alert('Success', 'Quick payment updated successfully!');
+      } else {
+        const now = new Date();
+        let createdTransactionId: string | null = null;
+        if (matchedCustomer) {
+          // Record directly in transactions so the customer ledger and balance update immediately!
+          const transDoc = await addDoc(collection(db, 'transactions'), {
+            userId: user?.uid,
+            customerId: matchedCustomer.id,
+            customerName: matchedCustomer.name,
+            type: 'payment',
+            amount: parsedAmount,
+            description: paymentData.description.trim() || 'Payment received (Quick Record)',
+            date: now,
+            createdAt: now,
+            source: 'dashboard_quick_payment',
+          });
+          createdTransactionId = transDoc.id;
+        }
+
+        await addDoc(collection(db, 'quick_payments'), {
+          userId: user?.uid,
+          customerId: matchedCustomer ? matchedCustomer.id : null,
+          transactionId: createdTransactionId,
+          customerName: paymentData.customerName.trim(),
+          type: 'payment',
+          amount: parsedAmount,
+          description: paymentData.description.trim() || 'Quick payment from dashboard',
+          date: now,
+          createdAt: now,
+          source: 'dashboard_quick_payment',
+        });
+
+        Alert.alert(
+          'Payment Recorded',
+          matchedCustomer
+            ? `Payment of ₹ ${parsedAmount} recorded and deducted from ${matchedCustomer.name}'s balance!`
+            : 'Quick payment recorded successfully! It will appear in your Reports audit trail.'
+        );
+      }
       setShowPaymentModal(false);
+      setEditingPaymentItem(null);
+      setEditingPaymentId(null);
       setPaymentData({ customerName: '', amount: '', description: '' });
     } catch (error) {
-      console.error('Error recording payment:', error);
-      Alert.alert('Error', 'Error recording payment');
+      console.error('Error saving payment:', error);
+      Alert.alert('Error', 'Error saving payment');
     }
+  };
+
+  const handleDeletePayment = (payment: QuickPaymentItem) => {
+    Alert.alert(
+      'Delete Quick Payment',
+      `Are you sure you want to delete payment of ₹ ${payment.amount} for "${payment.customerName}"?`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              await deleteDoc(doc(db, 'quick_payments', payment.id));
+              if (payment.transactionId) {
+                try {
+                  await deleteDoc(doc(db, 'transactions', payment.transactionId));
+                } catch (e) {
+                  console.log('Linked transaction not found or already deleted:', e);
+                }
+              }
+              if (editingPaymentItem?.id === payment.id) {
+                setShowPaymentModal(false);
+                setEditingPaymentItem(null);
+                setEditingPaymentId(null);
+              }
+              Alert.alert('Deleted', 'Payment record deleted and customer balance restored.');
+            } catch (err: any) {
+              Alert.alert('Error', err.message || 'Failed to delete');
+            }
+          },
+        },
+      ]
+    );
   };
 
   return (
@@ -228,7 +398,7 @@ export default function DashboardScreen() {
           <View style={styles.actionContent}>
             <Text style={[styles.actionTitle, { color: colors.text }]}>Create Invoice</Text>
             <Text style={[styles.actionSubtitle, { color: colors.textSecondary }]}>
-              Generate, print, or share PDF invoice
+              Sequential Indian FY numbering & PDF export
             </Text>
           </View>
           <Text style={[styles.arrow, { color: colors.primary }]}>›</Text>
@@ -244,7 +414,7 @@ export default function DashboardScreen() {
           <View style={styles.actionContent}>
             <Text style={[styles.actionTitle, { color: colors.text }]}>View Reports</Text>
             <Text style={[styles.actionSubtitle, { color: colors.textSecondary }]}>
-              Audit trail & export statements
+              Audit trail & export Excel / PDF / CSV
             </Text>
           </View>
           <Text style={[styles.arrow, { color: colors.primary }]}>›</Text>
@@ -252,35 +422,91 @@ export default function DashboardScreen() {
 
         <TouchableOpacity
           style={[styles.actionButton, { backgroundColor: colors.card, borderColor: colors.border }]}
-          onPress={recordPayment}
+          onPress={openNewPaymentModal}
         >
-          <View style={[styles.actionIcon, { backgroundColor: isDark ? '#1E3A5F' : colors.surfaceSecondary }]}>
+          <View style={[styles.actionIcon, { backgroundColor: isDark ? '#064E3B' : '#DCFCE7' }]}>
             <Text style={styles.actionIconText}>💳</Text>
           </View>
           <View style={styles.actionContent}>
             <Text style={[styles.actionTitle, { color: colors.text }]}>Record Payment</Text>
             <Text style={[styles.actionSubtitle, { color: colors.textSecondary }]}>
-              Add instant payment entry
+              Instant payment entry (editable & deletable)
             </Text>
           </View>
           <Text style={[styles.arrow, { color: colors.primary }]}>›</Text>
         </TouchableOpacity>
       </View>
 
-      {/* Summary Info */}
+      {/* Recent Quick Payments Section (with Edit / Delete capability) */}
+      {recentPayments.length > 0 && (
+        <View style={styles.section}>
+          <View style={styles.sectionHeaderRow}>
+            <Text style={[styles.sectionTitle, { color: colors.text, marginBottom: 0 }]}>
+              ⚡ Recent Quick Payments ({recentPayments.length})
+            </Text>
+            <TouchableOpacity onPress={viewReports}>
+              <Text style={{ fontSize: 12, color: colors.primary, fontWeight: '600' }}>View All ›</Text>
+            </TouchableOpacity>
+          </View>
+
+          {recentPayments.map((p) => (
+            <View
+              key={p.id}
+              style={[
+                styles.quickPaymentCard,
+                { backgroundColor: colors.card, borderColor: colors.border, borderLeftColor: '#10B981', borderLeftWidth: 4 },
+              ]}
+            >
+              <View style={{ flex: 1, marginRight: 8 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 2 }}>
+                  <Text style={[styles.quickPayName, { color: colors.text }]}>{p.customerName}</Text>
+                  <View style={[styles.quickPayBadge, { backgroundColor: isDark ? '#064E3B' : '#DCFCE7' }]}>
+                    <Text style={{ fontSize: 10, color: '#15803D', fontWeight: '700' }}>✔ Paid</Text>
+                  </View>
+                </View>
+                <Text style={[styles.quickPayDesc, { color: colors.textSecondary }]}>
+                  {p.description || 'Quick Payment'} &bull; {formatDate(p.date)}
+                </Text>
+              </View>
+
+              <View style={{ alignItems: 'flex-end', gap: 6 }}>
+                <Text style={[styles.quickPayAmount, { color: '#15803D' }]}>
+                  ₹ {p.amount.toLocaleString('en-IN')}
+                </Text>
+                <View style={{ flexDirection: 'row', gap: 6 }}>
+                  <TouchableOpacity
+                    style={[styles.quickActionIconBtn, { backgroundColor: colors.surfaceSecondary }]}
+                    onPress={() => openEditPaymentModal(p)}
+                  >
+                    <Text style={{ fontSize: 12 }}>✏️ Edit</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.quickActionIconBtn, { backgroundColor: isDark ? '#451A1A' : '#FEE2E2' }]}
+                    onPress={() => handleDeletePayment(p)}
+                  >
+                    <Text style={{ fontSize: 12, color: '#DC2626' }}>🗑️</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            </View>
+          ))}
+        </View>
+      )}
+
+      {/* Financial Summary Info */}
       <View style={styles.section}>
         <Text style={[styles.sectionTitle, { color: colors.text }]}>Financial Summary</Text>
         <View style={[styles.summaryCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
           <View style={styles.summaryRow}>
             <Text style={[styles.summaryLabel, { color: colors.text }]}>Total Receivable (Customers)</Text>
-            <Text style={[styles.summaryAmount, { color: colors.secondary }]}>
+            <Text style={[styles.summaryAmount, { color: '#B45309' }]}>
               ₹ {Math.max(0, stats.totalCustomerBalance).toLocaleString('en-IN')}
             </Text>
           </View>
           <View style={[styles.divider, { backgroundColor: colors.border }]} />
           <View style={styles.summaryRow}>
             <Text style={[styles.summaryLabel, { color: colors.text }]}>Total Payable (Vendors)</Text>
-            <Text style={[styles.summaryAmount, { color: colors.danger }]}>
+            <Text style={[styles.summaryAmount, { color: colors.accent }]}>
               ₹ {Math.max(0, stats.totalVendorBalance).toLocaleString('en-IN')}
             </Text>
           </View>
@@ -293,7 +519,7 @@ export default function DashboardScreen() {
                 {
                   color:
                     stats.totalCustomerBalance - stats.totalVendorBalance >= 0
-                      ? colors.secondary
+                      ? '#15803D'
                       : colors.danger,
                 },
               ]}
@@ -306,68 +532,121 @@ export default function DashboardScreen() {
 
       <View style={styles.spacing} />
 
-      {/* Quick Payment Modal */}
+      {/* Quick Payment Add / Edit Modal */}
       <Modal visible={showPaymentModal} transparent animationType="slide">
-        <View style={[styles.modalOverlay, { backgroundColor: colors.modalOverlay }]}>
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          style={[styles.modalOverlay, { backgroundColor: colors.modalOverlay }]}
+        >
           <View style={[styles.modalContent, { backgroundColor: colors.surface }]}>
-            <Text style={[styles.modalTitle, { color: colors.text }]}>Record Quick Payment</Text>
+            <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+              <Text style={[styles.modalTitle, { color: colors.text }]}>
+                {editingPaymentId ? '✏️ Edit Quick Payment' : '💳 Record Quick Payment'}
+              </Text>
 
-            <TextInput
-              style={[
-                styles.input,
-                { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
-              ]}
-              placeholder="Customer Name"
-              value={paymentData.customerName}
-              onChangeText={(text) => setPaymentData({ ...paymentData, customerName: text })}
-              placeholderTextColor="#999"
-            />
+              {/* Quick Customer Selection Chips */}
+              {customers.length > 0 && !editingPaymentId && (
+                <View style={{ marginBottom: 12 }}>
+                  <Text style={{ fontSize: 11, color: colors.textSecondary, marginBottom: 6, fontWeight: '600' }}>
+                    Quick Select Customer:
+                  </Text>
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+                    {customers.slice(0, 8).map((c) => (
+                      <TouchableOpacity
+                        key={c.id}
+                        style={[
+                          styles.customerChip,
+                          {
+                            backgroundColor:
+                              paymentData.customerName === c.name ? colors.primary : colors.surfaceSecondary,
+                          },
+                        ]}
+                        onPress={() => setPaymentData({ ...paymentData, customerName: c.name })}
+                      >
+                        <Text
+                          style={{
+                            fontSize: 12,
+                            color: paymentData.customerName === c.name ? '#fff' : colors.text,
+                            fontWeight: '600',
+                          }}
+                        >
+                          {c.name}
+                        </Text>
+                      </TouchableOpacity>
+                    ))}
+                  </ScrollView>
+                </View>
+              )}
 
-            <TextInput
-              style={[
-                styles.input,
-                { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
-              ]}
-              placeholder="Amount (₹)"
-              keyboardType="decimal-pad"
-              value={paymentData.amount}
-              onChangeText={(text) => setPaymentData({ ...paymentData, amount: text })}
-              placeholderTextColor="#999"
-            />
+              <TextInput
+                style={[
+                  styles.input,
+                  { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
+                ]}
+                placeholder="Customer Name *"
+                value={paymentData.customerName}
+                onChangeText={(text) => setPaymentData({ ...paymentData, customerName: text })}
+                placeholderTextColor="#999"
+              />
 
-            <TextInput
-              style={[
-                styles.input,
-                styles.textArea,
-                { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
-              ]}
-              placeholder="Description (optional)"
-              value={paymentData.description}
-              onChangeText={(text) => setPaymentData({ ...paymentData, description: text })}
-              multiline
-              placeholderTextColor="#999"
-            />
+              <TextInput
+                style={[
+                  styles.input,
+                  { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
+                ]}
+                placeholder="Amount (₹) *"
+                keyboardType="decimal-pad"
+                value={paymentData.amount}
+                onChangeText={(text) => setPaymentData({ ...paymentData, amount: text })}
+                placeholderTextColor="#999"
+              />
 
-            <View style={styles.buttonGroup}>
-              <TouchableOpacity
-                style={[styles.cancelButton, { backgroundColor: colors.surfaceSecondary }]}
-                onPress={() => {
-                  setShowPaymentModal(false);
-                  setPaymentData({ customerName: '', amount: '', description: '' });
-                }}
-              >
-                <Text style={[styles.cancelButtonText, { color: colors.text }]}>Cancel</Text>
-              </TouchableOpacity>
+              <TextInput
+                style={[
+                  styles.input,
+                  styles.textArea,
+                  { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
+                ]}
+                placeholder="Description (optional)"
+                value={paymentData.description}
+                onChangeText={(text) => setPaymentData({ ...paymentData, description: text })}
+                multiline
+                placeholderTextColor="#999"
+              />
 
-              <TouchableOpacity
-                style={[styles.submitButton, { backgroundColor: colors.primary }]}
-                onPress={submitPayment}
-              >
-                <Text style={styles.submitButtonText}>Record Payment</Text>
-              </TouchableOpacity>
-            </View>
+              <View style={styles.buttonGroup}>
+                {editingPaymentItem && (
+                  <TouchableOpacity
+                    style={[styles.deleteButton, { backgroundColor: '#FEE2E2', borderColor: '#EF4444' }]}
+                    onPress={() => handleDeletePayment(editingPaymentItem)}
+                  >
+                    <Text style={{ color: '#DC2626', fontWeight: 'bold' }}>🗑️ Delete</Text>
+                  </TouchableOpacity>
+                )}
+
+                <TouchableOpacity
+                  style={[styles.cancelButton, { backgroundColor: colors.surfaceSecondary }]}
+                  onPress={() => {
+                    setShowPaymentModal(false);
+                    setEditingPaymentId(null);
+                    setPaymentData({ customerName: '', amount: '', description: '' });
+                  }}
+                >
+                  <Text style={[styles.cancelButtonText, { color: colors.text }]}>Cancel</Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={[styles.submitButton, { backgroundColor: colors.primary }]}
+                  onPress={submitPayment}
+                >
+                  <Text style={styles.submitButtonText}>
+                    {editingPaymentId ? 'Save Changes' : 'Record Payment'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            </ScrollView>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
 
       {/* In-App Invoice Generator Modal */}
@@ -450,7 +729,13 @@ const styles = StyleSheet.create({
   },
   section: {
     paddingHorizontal: 16,
-    marginBottom: 24,
+    marginBottom: 20,
+  },
+  sectionHeaderRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 10,
   },
   sectionTitle: {
     fontSize: 16,
@@ -491,6 +776,41 @@ const styles = StyleSheet.create({
     fontSize: 20,
     fontWeight: '600',
   },
+  quickPaymentCard: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    padding: 12,
+    borderRadius: 8,
+    borderWidth: 1,
+    marginBottom: 8,
+  },
+  quickPayName: {
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  quickPayDesc: {
+    fontSize: 11,
+  },
+  quickPayAmount: {
+    fontSize: 15,
+    fontWeight: 'bold',
+  },
+  quickPayBadge: {
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: 4,
+  },
+  quickActionIconBtn: {
+    paddingVertical: 4,
+    paddingHorizontal: 8,
+    borderRadius: 6,
+  },
+  customerChip: {
+    paddingVertical: 6,
+    paddingHorizontal: 12,
+    borderRadius: 16,
+  },
   summaryCard: {
     borderRadius: 10,
     padding: 16,
@@ -529,7 +849,7 @@ const styles = StyleSheet.create({
   modalTitle: {
     fontSize: 18,
     fontWeight: 'bold',
-    marginBottom: 20,
+    marginBottom: 16,
   },
   input: {
     borderWidth: 1,
@@ -539,13 +859,20 @@ const styles = StyleSheet.create({
     fontSize: 14,
   },
   textArea: {
-    minHeight: 80,
+    minHeight: 70,
     textAlignVertical: 'top',
   },
   buttonGroup: {
     flexDirection: 'row',
     gap: 10,
-    marginTop: 16,
+    marginTop: 14,
+  },
+  deleteButton: {
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    borderRadius: 8,
+    alignItems: 'center',
+    borderWidth: 1,
   },
   cancelButton: {
     flex: 1,
@@ -558,7 +885,7 @@ const styles = StyleSheet.create({
     fontSize: 14,
   },
   submitButton: {
-    flex: 1,
+    flex: 1.4,
     paddingVertical: 12,
     borderRadius: 8,
     alignItems: 'center',

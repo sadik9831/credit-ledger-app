@@ -12,6 +12,31 @@ export interface BillAttachment {
 }
 
 /**
+ * Sanitizes a bill attachment object so it only contains valid Firestore primitives.
+ * Strips undefined/null values and calculates a fallback byte size if missing.
+ */
+export function sanitizeBillAttachment(bill: BillAttachment | null | undefined): BillAttachment | null {
+  if (!bill || !bill.data || typeof bill.data !== 'string') {
+    return null;
+  }
+  const cleanData = bill.data.trim();
+  if (!cleanData) return null;
+
+  const rawSize =
+    typeof bill.size === 'number' && !isNaN(bill.size) && bill.size > 0
+      ? Math.round(bill.size)
+      : Math.round((cleanData.length * 3) / 4);
+
+  return {
+    type: bill.type === 'pdf' ? 'pdf' : 'image',
+    name: String(bill.name || (bill.type === 'pdf' ? 'Bill_Document.pdf' : 'Bill_Photo.jpg')).trim(),
+    data: cleanData,
+    mimeType: String(bill.mimeType || (bill.type === 'pdf' ? 'application/pdf' : 'image/jpeg')),
+    size: rawSize,
+  };
+}
+
+/**
  * Formats byte size into human readable string (KB / MB)
  */
 export function formatFileSize(bytes?: number): string {
@@ -78,7 +103,7 @@ export async function pickBillFromCamera(): Promise<BillAttachment | null> {
     const result = await ImagePicker.launchCameraAsync({
       mediaTypes: ['images'],
       allowsEditing: true,
-      quality: 0.6,
+      quality: 0.35, // High compression keeps receipt text crisp while staying well under 250 KB
       base64: true,
     });
 
@@ -95,12 +120,17 @@ export async function pickBillFromCamera(): Promise<BillAttachment | null> {
     const now = new Date();
     const timestamp = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}_${now.getTime().toString().slice(-4)}`;
 
+    const calculatedSize =
+      typeof asset.fileSize === 'number' && !isNaN(asset.fileSize) && asset.fileSize > 0
+        ? asset.fileSize
+        : Math.round((data.length * 3) / 4);
+
     return {
       type: 'image',
       name: asset.fileName || `Bill_Camera_${timestamp}.jpg`,
       data,
       mimeType,
-      size: asset.fileSize,
+      size: calculatedSize,
     };
   } catch (error) {
     console.error('Error capturing bill from camera:', error);
@@ -117,7 +147,7 @@ export async function pickBillFromLibrary(): Promise<BillAttachment | null> {
     const result = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ['images'],
       allowsEditing: true,
-      quality: 0.6,
+      quality: 0.35, // High compression keeps receipt text crisp while staying well under 250 KB
       base64: true,
     });
 
@@ -131,12 +161,26 @@ export async function pickBillFromLibrary(): Promise<BillAttachment | null> {
       ? `data:${mimeType};base64,${asset.base64}`
       : await uriToDataUrl(asset.uri, mimeType);
 
+    // Guard against oversized base64 strings (> 650 KB) that would exceed Firestore document limits
+    if (data.length > 850000) {
+      Alert.alert(
+        'Image Too Large',
+        'The selected photo is too high resolution for cloud storage. Please crop it or capture the bill using the Camera option.'
+      );
+      return null;
+    }
+
+    const calculatedSize =
+      typeof asset.fileSize === 'number' && !isNaN(asset.fileSize) && asset.fileSize > 0
+        ? asset.fileSize
+        : Math.round((data.length * 3) / 4);
+
     return {
       type: 'image',
       name: asset.fileName || 'Bill_Photo.jpg',
       data,
       mimeType,
-      size: asset.fileSize,
+      size: calculatedSize,
     };
   } catch (error) {
     console.error('Error picking bill from gallery:', error);
@@ -164,12 +208,12 @@ export async function pickBillFromDocument(): Promise<BillAttachment | null> {
       asset.mimeType === 'application/pdf' ||
       (asset.name && asset.name.toLowerCase().endsWith('.pdf'));
 
-    // Limit attachment size for smooth database sync (750 KB)
-    const MAX_FILE_SIZE = 750 * 1024;
+    // Limit attachment size for smooth database sync (500 KB limit to stay well within Firestore 1MB)
+    const MAX_FILE_SIZE = 500 * 1024;
     if (asset.size && asset.size > MAX_FILE_SIZE) {
       Alert.alert(
         'File Too Large',
-        `The selected bill is ${(asset.size / (1024 * 1024)).toFixed(1)} MB. Please choose a bill smaller than 750 KB or snap a photo with the camera for optimal syncing.`
+        `The selected bill is ${(asset.size / (1024 * 1024)).toFixed(1)} MB. Please choose a document smaller than 500 KB or snap a photo with the camera for optimal syncing.`
       );
       return null;
     }
@@ -177,12 +221,17 @@ export async function pickBillFromDocument(): Promise<BillAttachment | null> {
     const mimeType = asset.mimeType || (isPdf ? 'application/pdf' : 'image/jpeg');
     const data = await uriToDataUrl(asset.uri, mimeType);
 
+    const calculatedSize =
+      typeof asset.size === 'number' && !isNaN(asset.size) && asset.size > 0
+        ? asset.size
+        : Math.round((data.length * 3) / 4);
+
     return {
       type: isPdf ? 'pdf' : 'image',
       name: asset.name || (isPdf ? 'Bill_Document.pdf' : 'Bill_Document.jpg'),
       data,
       mimeType,
-      size: asset.size,
+      size: calculatedSize,
     };
   } catch (error) {
     console.error('Error picking document:', error);

@@ -9,6 +9,7 @@ import {
   Modal,
   ScrollView,
   Platform,
+  KeyboardAvoidingView,
 } from 'react-native';
 import { useState, useEffect, useContext } from 'react';
 import { db } from '../../firebaseConfig';
@@ -32,8 +33,10 @@ import {
   DateRange,
   isDateInRange,
   formatDate,
+  getTransactionTimestamp,
+  formatDateToYMD,
 } from '../../utils/dateFilters';
-import { BillAttachment } from '../../utils/billAttachment';
+import { BillAttachment, sanitizeBillAttachment } from '../../utils/billAttachment';
 import {
   BillAttachmentPicker,
   BillAttachmentViewer,
@@ -60,6 +63,7 @@ interface Transaction {
   amount: number;
   description: string;
   date: any;
+  createdAt?: any;
   invoiceNo?: string;
   invoiceDate?: string;
   items?: TransactionLineItem[];
@@ -108,6 +112,7 @@ export default function VendorsScreen() {
     amount: '',
     description: '',
     invoiceNo: '',
+    date: formatDateToYMD(),
   });
 
   // Fetch vendors
@@ -170,7 +175,14 @@ export default function VendorsScreen() {
         list.push({ id: docSnap.id, ...docSnap.data() } as Transaction);
       });
       setTransactions(
-        list.sort((a, b) => (b.date?.seconds || 0) - (a.date?.seconds || 0))
+        list.sort((a, b) => {
+          const timeA = getTransactionTimestamp(a);
+          const timeB = getTransactionTimestamp(b);
+          if (timeB !== timeA) {
+            return timeB - timeA;
+          }
+          return (b.id || '').localeCompare(a.id || '');
+        })
       );
     });
 
@@ -254,6 +266,11 @@ export default function VendorsScreen() {
     }
 
     try {
+      const now = new Date();
+      const txDate = transactionData.date.trim()
+        ? new Date(transactionData.date.trim())
+        : now;
+      const sanitizedBill = sanitizeBillAttachment(attachedBill);
       const payload: any = {
         type: transactionData.type,
         amount: amt,
@@ -261,31 +278,73 @@ export default function VendorsScreen() {
           transactionData.description.trim() ||
           (transactionData.type === 'debit' ? 'Purchase on Credit' : 'Payment Made'),
         ...(transactionData.invoiceNo.trim() ? { invoiceNo: transactionData.invoiceNo.trim() } : {}),
-        billAttachment: attachedBill || null,
-        invoicePhoto: attachedBill?.type === 'image' ? attachedBill.data : null,
+        billAttachment: sanitizedBill || null,
       };
 
       if (editingTransactionId) {
-        await updateDoc(doc(db, 'vendor_transactions', editingTransactionId), payload);
+        await updateDoc(doc(db, 'vendor_transactions', editingTransactionId), {
+          ...payload,
+          date: isNaN(txDate.getTime()) ? now : txDate,
+          updatedAt: now,
+        });
         Alert.alert('Updated', 'Transaction updated successfully');
         setEditingTransactionId(null);
       } else {
         await addDoc(collection(db, 'vendor_transactions'), {
           vendorId: selectedVendor.id,
           userId: user?.uid,
-          date: new Date(),
+          date: isNaN(txDate.getTime()) ? now : txDate,
+          createdAt: now,
           ...payload,
         });
         Alert.alert('Success', 'Transaction recorded with bill proof');
       }
 
-      setTransactionData({ type: 'debit', amount: '', description: '', invoiceNo: '' });
+      setTransactionData({ type: 'debit', amount: '', description: '', invoiceNo: '', date: formatDateToYMD() });
       setAttachedBill(null);
       setShowTransactionModal(false);
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : 'An error occurred';
       Alert.alert('Error', errorMessage);
     }
+  };
+
+  const handleRecordPaymentMade = (debitTx: Transaction) => {
+    const memo = debitTx.invoiceNo
+      ? `Payment for Bill ${debitTx.invoiceNo}`
+      : `Payment for ${debitTx.description || 'Goods Received'}`;
+
+    const doCreatePayment = async () => {
+      try {
+        const now = new Date();
+        await addDoc(collection(db, 'vendor_transactions'), {
+          vendorId: selectedVendor?.id || debitTx.vendorId,
+          userId: user?.uid,
+          type: 'payment',
+          amount: debitTx.amount,
+          description: memo,
+          invoiceNo: debitTx.invoiceNo || '',
+          date: now,
+          createdAt: now,
+        });
+        setViewingTransaction(null);
+        Alert.alert(
+          'Payment Recorded! 🎉',
+          `Payment of ₹${debitTx.amount.toLocaleString('en-IN')} has been recorded and deducted from vendor payable balance.`
+        );
+      } catch (err: any) {
+        Alert.alert('Error', err.message || 'Could not record payment');
+      }
+    };
+
+    Alert.alert(
+      'Record Payment',
+      `Record a new payment transaction of ₹${debitTx.amount.toLocaleString('en-IN')} to clear this purchase bill?`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Create Payment', style: 'default', onPress: doCreatePayment },
+      ]
+    );
   };
 
   const deleteTransaction = (transactionId: string) => {
@@ -317,6 +376,7 @@ export default function VendorsScreen() {
       amount: transaction.amount.toString(),
       description: transaction.description,
       invoiceNo: transaction.invoiceNo || '',
+      date: formatDateToYMD(transaction.date),
     });
     setAttachedBill(
       transaction.billAttachment ||
@@ -507,7 +567,7 @@ export default function VendorsScreen() {
               onPress={() => {
                 setEditingTransactionId(null);
                 setAttachedBill(null);
-                setTransactionData({ type: 'debit', amount: '', description: '', invoiceNo: '' });
+                setTransactionData({ type: 'debit', amount: '', description: '', invoiceNo: '', date: formatDateToYMD() });
                 setShowTransactionModal(true);
               }}
             >
@@ -865,6 +925,22 @@ export default function VendorsScreen() {
                     <View style={{ height: 10 }} />
                   </ScrollView>
 
+                  {/* Mark as Paid / Record Payment Made Quick Action for Debit/Purchase */}
+                  {viewingTransaction.type === 'debit' && (
+                    <TouchableOpacity
+                      style={[
+                        styles.markPaidBtn,
+                        { backgroundColor: isDark ? '#065F46' : '#10B981' },
+                      ]}
+                      onPress={() => handleRecordPaymentMade(viewingTransaction)}
+                      activeOpacity={0.8}
+                    >
+                      <Text style={styles.markPaidBtnText}>
+                        💸 Record Payment Made (Clear Bill - ₹{viewingTransaction.amount.toLocaleString('en-IN')})
+                      </Text>
+                    </TouchableOpacity>
+                  )}
+
                   {/* Action Buttons: Edit, Delete */}
                   <View style={styles.detailActionRow}>
                     <TouchableOpacity
@@ -900,60 +976,68 @@ export default function VendorsScreen() {
 
         {/* Edit Vendor Details Modal */}
         <Modal visible={showEditVendorModal} transparent animationType="slide">
-          <View style={[styles.modalOverlay, { backgroundColor: colors.modalOverlay }]}>
+          <KeyboardAvoidingView
+            behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+            style={[styles.modalOverlay, { backgroundColor: colors.modalOverlay }]}
+          >
             <View style={[styles.modalContent, { backgroundColor: colors.surface }]}>
-              <Text style={[styles.modalTitle, { color: colors.text }]}>Edit Vendor Details</Text>
-              <Text style={[styles.modalSubtitle, { color: colors.textSecondary }]}>
-                Modify vendor or supplier name and phone number.
-              </Text>
+              <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+                <Text style={[styles.modalTitle, { color: colors.text }]}>Edit Vendor Details</Text>
+                <Text style={[styles.modalSubtitle, { color: colors.textSecondary }]}>
+                  Modify vendor or supplier name and phone number.
+                </Text>
 
-              <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>Vendor / Supplier Name *</Text>
-              <TextInput
-                style={[
-                  styles.input,
-                  { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
-                ]}
-                placeholder="Vendor Name *"
-                value={editVendorData.name}
-                onChangeText={(text) => setEditVendorData({ ...editVendorData, name: text })}
-                placeholderTextColor="#999"
-              />
+                <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>Vendor / Supplier Name *</Text>
+                <TextInput
+                  style={[
+                    styles.input,
+                    { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
+                  ]}
+                  placeholder="Vendor Name *"
+                  value={editVendorData.name}
+                  onChangeText={(text) => setEditVendorData({ ...editVendorData, name: text })}
+                  placeholderTextColor="#999"
+                />
 
-              <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>Phone Number</Text>
-              <TextInput
-                style={[
-                  styles.input,
-                  { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
-                ]}
-                placeholder="Phone Number (e.g. 9876543210)"
-                value={editVendorData.phone}
-                onChangeText={(text) => setEditVendorData({ ...editVendorData, phone: text })}
-                keyboardType="phone-pad"
-                placeholderTextColor="#999"
-              />
+                <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>Phone Number</Text>
+                <TextInput
+                  style={[
+                    styles.input,
+                    { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
+                  ]}
+                  placeholder="Phone Number (e.g. 9876543210)"
+                  value={editVendorData.phone}
+                  onChangeText={(text) => setEditVendorData({ ...editVendorData, phone: text })}
+                  keyboardType="phone-pad"
+                  placeholderTextColor="#999"
+                />
 
-              <View style={styles.buttonGroup}>
-                <TouchableOpacity
-                  style={[styles.cancelButton, { backgroundColor: colors.surfaceSecondary }]}
-                  onPress={() => setShowEditVendorModal(false)}
-                >
-                  <Text style={[styles.cancelButtonText, { color: colors.text }]}>Cancel</Text>
-                </TouchableOpacity>
+                <View style={styles.buttonGroup}>
+                  <TouchableOpacity
+                    style={[styles.cancelButton, { backgroundColor: colors.surfaceSecondary }]}
+                    onPress={() => setShowEditVendorModal(false)}
+                  >
+                    <Text style={[styles.cancelButtonText, { color: colors.text }]}>Cancel</Text>
+                  </TouchableOpacity>
 
-                <TouchableOpacity
-                  style={[styles.submitButton, { backgroundColor: colors.primary }]}
-                  onPress={handleSaveVendorDetails}
-                >
-                  <Text style={styles.submitButtonText}>Update Details</Text>
-                </TouchableOpacity>
-              </View>
+                  <TouchableOpacity
+                    style={[styles.submitButton, { backgroundColor: colors.primary }]}
+                    onPress={handleSaveVendorDetails}
+                  >
+                    <Text style={styles.submitButtonText}>Update Details</Text>
+                  </TouchableOpacity>
+                </View>
+              </ScrollView>
             </View>
-          </View>
+          </KeyboardAvoidingView>
         </Modal>
 
         {/* Add/Edit Transaction Modal */}
         <Modal visible={showTransactionModal} transparent animationType="slide">
-          <View style={[styles.modalOverlay, { backgroundColor: colors.modalOverlay }]}>
+          <KeyboardAvoidingView
+            behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+            style={[styles.modalOverlay, { backgroundColor: colors.modalOverlay }]}
+          >
             <View style={[styles.modalContent, { backgroundColor: colors.surface, maxHeight: '90%' }]}>
               <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
                 <Text style={[styles.modalTitle, { color: colors.text }]}>
@@ -1018,6 +1102,20 @@ export default function VendorsScreen() {
                   placeholderTextColor="#999"
                 />
 
+                <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>
+                  Transaction Date (YYYY-MM-DD)
+                </Text>
+                <TextInput
+                  style={[
+                    styles.input,
+                    { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
+                  ]}
+                  placeholder="YYYY-MM-DD (e.g. 2026-11-15)"
+                  value={transactionData.date}
+                  onChangeText={(text) => setTransactionData({ ...transactionData, date: text })}
+                  placeholderTextColor="#999"
+                />
+
                 <TextInput
                   style={[
                     styles.input,
@@ -1036,7 +1134,7 @@ export default function VendorsScreen() {
                     styles.input,
                     { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
                   ]}
-                  placeholder="Bill / Invoice No (optional, e.g. INV/2026-27/001)"
+                  placeholder="Bill / Invoice No (optional, e.g. E-INV/2026-27/001)"
                   value={transactionData.invoiceNo}
                   onChangeText={(text) => setTransactionData({ ...transactionData, invoiceNo: text })}
                   placeholderTextColor="#999"
@@ -1057,7 +1155,7 @@ export default function VendorsScreen() {
                       setShowTransactionModal(false);
                       setEditingTransactionId(null);
                       setAttachedBill(null);
-                      setTransactionData({ type: 'debit', amount: '', description: '', invoiceNo: '' });
+                      setTransactionData({ type: 'debit', amount: '', description: '', invoiceNo: '', date: formatDateToYMD() });
                     }}
                   >
                     <Text style={[styles.cancelButtonText, { color: colors.text }]}>Cancel</Text>
@@ -1074,7 +1172,7 @@ export default function VendorsScreen() {
                 </View>
               </ScrollView>
             </View>
-          </View>
+          </KeyboardAvoidingView>
         </Modal>
       </View>
     );
@@ -1199,103 +1297,113 @@ export default function VendorsScreen() {
 
       {/* Add Vendor Modal */}
       <Modal visible={showAddModal} transparent animationType="slide">
-        <View style={[styles.modalOverlay, { backgroundColor: colors.modalOverlay }]}>
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          style={[styles.modalOverlay, { backgroundColor: colors.modalOverlay }]}
+        >
           <View style={[styles.modalContent, { backgroundColor: colors.surface }]}>
-            <Text style={[styles.modalTitle, { color: colors.text }]}>Add New Vendor</Text>
+            <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+              <Text style={[styles.modalTitle, { color: colors.text }]}>Add New Vendor</Text>
 
-            <TextInput
-              style={[
-                styles.input,
-                { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
-              ]}
-              placeholder="Vendor / Supplier Name *"
-              value={formData.name}
-              onChangeText={(text) => setFormData({ ...formData, name: text })}
-              placeholderTextColor="#999"
-            />
+              <TextInput
+                style={[
+                  styles.input,
+                  { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
+                ]}
+                placeholder="Vendor / Supplier Name *"
+                value={formData.name}
+                onChangeText={(text) => setFormData({ ...formData, name: text })}
+                placeholderTextColor="#999"
+              />
 
-            <TextInput
-              style={[
-                styles.input,
-                { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
-              ]}
-              placeholder="Phone Number (e.g. 9876543210)"
-              value={formData.phone}
-              onChangeText={(text) => setFormData({ ...formData, phone: text })}
-              keyboardType="phone-pad"
-              placeholderTextColor="#999"
-            />
+              <TextInput
+                style={[
+                  styles.input,
+                  { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
+                ]}
+                placeholder="Phone Number (e.g. 9876543210)"
+                value={formData.phone}
+                onChangeText={(text) => setFormData({ ...formData, phone: text })}
+                keyboardType="phone-pad"
+                placeholderTextColor="#999"
+              />
 
-            <View style={styles.buttonGroup}>
-              <TouchableOpacity
-                style={[styles.cancelButton, { backgroundColor: colors.surfaceSecondary }]}
-                onPress={() => setShowAddModal(false)}
-              >
-                <Text style={[styles.cancelButtonText, { color: colors.text }]}>Cancel</Text>
-              </TouchableOpacity>
+              <View style={styles.buttonGroup}>
+                <TouchableOpacity
+                  style={[styles.cancelButton, { backgroundColor: colors.surfaceSecondary }]}
+                  onPress={() => setShowAddModal(false)}
+                >
+                  <Text style={[styles.cancelButtonText, { color: colors.text }]}>Cancel</Text>
+                </TouchableOpacity>
 
-              <TouchableOpacity
-                style={[styles.submitButton, { backgroundColor: colors.accent }]}
-                onPress={addVendor}
-              >
-                <Text style={styles.submitButtonText}>Save Vendor</Text>
-              </TouchableOpacity>
-            </View>
+                <TouchableOpacity
+                  style={[styles.submitButton, { backgroundColor: colors.accent }]}
+                  onPress={addVendor}
+                >
+                  <Text style={styles.submitButtonText}>Save Vendor</Text>
+                </TouchableOpacity>
+              </View>
+            </ScrollView>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
 
       {/* Edit Vendor Modal in Directory view */}
       <Modal visible={showEditVendorModal} transparent animationType="slide">
-        <View style={[styles.modalOverlay, { backgroundColor: colors.modalOverlay }]}>
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          style={[styles.modalOverlay, { backgroundColor: colors.modalOverlay }]}
+        >
           <View style={[styles.modalContent, { backgroundColor: colors.surface }]}>
-            <Text style={[styles.modalTitle, { color: colors.text }]}>Edit Vendor Details</Text>
-            <Text style={[styles.modalSubtitle, { color: colors.textSecondary }]}>
-              Modify vendor or supplier name and phone number.
-            </Text>
+            <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+              <Text style={[styles.modalTitle, { color: colors.text }]}>Edit Vendor Details</Text>
+              <Text style={[styles.modalSubtitle, { color: colors.textSecondary }]}>
+                Modify vendor or supplier name and phone number.
+              </Text>
 
-            <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>Vendor / Supplier Name *</Text>
-            <TextInput
-              style={[
-                styles.input,
-                { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
-              ]}
-              placeholder="Vendor Name *"
-              value={editVendorData.name}
-              onChangeText={(text) => setEditVendorData({ ...editVendorData, name: text })}
-              placeholderTextColor="#999"
-            />
+              <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>Vendor / Supplier Name *</Text>
+              <TextInput
+                style={[
+                  styles.input,
+                  { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
+                ]}
+                placeholder="Vendor Name *"
+                value={editVendorData.name}
+                onChangeText={(text) => setEditVendorData({ ...editVendorData, name: text })}
+                placeholderTextColor="#999"
+              />
 
-            <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>Phone Number</Text>
-            <TextInput
-              style={[
-                styles.input,
-                { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
-              ]}
-              placeholder="Phone Number (e.g. 9876543210)"
-              value={editVendorData.phone}
-              onChangeText={(text) => setEditVendorData({ ...editVendorData, phone: text })}
-              keyboardType="phone-pad"
-              placeholderTextColor="#999"
-            />
+              <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>Phone Number</Text>
+              <TextInput
+                style={[
+                  styles.input,
+                  { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
+                ]}
+                placeholder="Phone Number (e.g. 9876543210)"
+                value={editVendorData.phone}
+                onChangeText={(text) => setEditVendorData({ ...editVendorData, phone: text })}
+                keyboardType="phone-pad"
+                placeholderTextColor="#999"
+              />
 
-            <View style={styles.buttonGroup}>
-              <TouchableOpacity
-                style={[styles.cancelButton, { backgroundColor: colors.surfaceSecondary }]}
-                onPress={() => setShowEditVendorModal(false)}
-              >
-                <Text style={[styles.cancelButtonText, { color: colors.text }]}>Cancel</Text>
-              </TouchableOpacity>
+              <View style={styles.buttonGroup}>
+                <TouchableOpacity
+                  style={[styles.cancelButton, { backgroundColor: colors.surfaceSecondary }]}
+                  onPress={() => setShowEditVendorModal(false)}
+                >
+                  <Text style={[styles.cancelButtonText, { color: colors.text }]}>Cancel</Text>
+                </TouchableOpacity>
 
-              <TouchableOpacity
-                style={[styles.submitButton, { backgroundColor: colors.primary }]}
-                onPress={handleSaveVendorDetails}
-              >
-                <Text style={styles.submitButtonText}>Update Details</Text>
-              </TouchableOpacity>
-            </View>
+                <TouchableOpacity
+                  style={[styles.submitButton, { backgroundColor: colors.primary }]}
+                  onPress={handleSaveVendorDetails}
+                >
+                  <Text style={styles.submitButtonText}>Update Details</Text>
+                </TouchableOpacity>
+              </View>
+            </ScrollView>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
     </View>
   );
@@ -1817,5 +1925,18 @@ const styles = StyleSheet.create({
   invoicePillText: {
     fontSize: 11,
     fontWeight: '600',
+  },
+  markPaidBtn: {
+    paddingVertical: 13,
+    paddingHorizontal: 16,
+    borderRadius: 8,
+    alignItems: 'center',
+    marginBottom: 10,
+    elevation: 2,
+  },
+  markPaidBtnText: {
+    color: '#fff',
+    fontWeight: '700',
+    fontSize: 14,
   },
 });

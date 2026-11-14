@@ -18,7 +18,8 @@ import { auth, db } from '../../firebaseConfig';
 import { collection, query, where, getDocs } from 'firebase/firestore';
 import { router } from 'expo-router';
 import { exportMultiSheetExcel, exportJSON } from '../../utils/pdfExport';
-import { formatDate } from '../../utils/dateFilters';
+import { formatDate, formatDateToYMD } from '../../utils/dateFilters';
+import * as Updates from 'expo-updates';
 
 export default function SettingsScreen() {
   const { user } = useContext(AuthContext);
@@ -37,6 +38,7 @@ export default function SettingsScreen() {
     gstNumber: profile.gstNumber || '',
   });
   const [savingProfile, setSavingProfile] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
 
   // Load all user collections for full database backup
   const fetchAllUserData = async () => {
@@ -173,7 +175,8 @@ export default function SettingsScreen() {
         },
       ];
 
-      await exportMultiSheetExcel(`credit_ledger_full_backup_${Date.now()}`, sheets);
+      const cleanBackupDate = formatDateToYMD();
+      await exportMultiSheetExcel(`Credit_Ledger_Full_Backup_${cleanBackupDate}`, sheets);
     } catch (err) {
       console.error('Backup error:', err);
       Alert.alert('Backup Error', 'Failed to generate Excel database backup.');
@@ -201,7 +204,8 @@ export default function SettingsScreen() {
         vendorTransactions: data.vendorTransactions,
       };
 
-      await exportJSON(`credit_ledger_backup_${Date.now()}`, backupPayload);
+      const cleanBackupDate = formatDateToYMD();
+      await exportJSON(`Credit_Ledger_Backup_${cleanBackupDate}`, backupPayload);
     } catch (err) {
       console.error('JSON backup error:', err);
       Alert.alert('Backup Error', 'Failed to generate JSON backup.');
@@ -279,6 +283,47 @@ export default function SettingsScreen() {
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Failed to send reset email';
       Alert.alert('Error', msg);
+    }
+  };
+
+  const handleCheckForUpdates = async () => {
+    setCheckingUpdate(true);
+    try {
+      if (!Updates.isEnabled) {
+        Alert.alert(
+          'App Updates',
+          'Over-the-Air (OTA) updates are active in standalone APK/AAB builds. When running the installed EAS build on your phone, tapping this checks EAS for new code and reloads instantly.'
+        );
+        return;
+      }
+
+      const update = await Updates.checkForUpdateAsync();
+      if (update.isAvailable) {
+        Alert.alert(
+          'Update Found! 🚀',
+          'A new version of Credit Ledger is available. Do you want to download and apply it now?',
+          [
+            { text: 'Later', style: 'cancel' },
+            {
+              text: 'Download & Restart',
+              onPress: async () => {
+                try {
+                  await Updates.fetchUpdateAsync();
+                  await Updates.reloadAsync();
+                } catch (e: any) {
+                  Alert.alert('Update Failed', e.message || 'Could not fetch update.');
+                }
+              },
+            },
+          ]
+        );
+      } else {
+        Alert.alert('App Up to Date ✨', 'You are running the latest version of Credit Ledger.');
+      }
+    } catch (error: any) {
+      Alert.alert('Update Check', error.message || 'Failed to check for updates.');
+    } finally {
+      setCheckingUpdate(false);
     }
   };
 
@@ -499,9 +544,33 @@ export default function SettingsScreen() {
         </View>
       </View>
 
-      {/* About & Support */}
+      {/* About & Support & OTA Updates */}
       <View style={styles.section}>
-        <Text style={[styles.sectionTitle, { color: colors.textSecondary }]}>About App</Text>
+        <Text style={[styles.sectionTitle, { color: colors.textSecondary }]}>App Updates & Info</Text>
+
+        {/* In-App OTA Update Button */}
+        <TouchableOpacity
+          style={[
+            styles.settingItem,
+            { backgroundColor: colors.card, borderColor: colors.border },
+          ]}
+          onPress={handleCheckForUpdates}
+          disabled={checkingUpdate}
+          activeOpacity={0.7}
+        >
+          <View style={[styles.settingIcon, { backgroundColor: isDark ? '#1E3A5F' : '#EFF6FF' }]}>
+            <Text style={{ fontSize: 20 }}>🔄</Text>
+          </View>
+          <View style={styles.settingContent}>
+            <Text style={[styles.settingTitle, { color: colors.text }]}>Check for App Updates</Text>
+            <Text style={[styles.settingSubtitle, { color: colors.textSecondary }]}>
+              {checkingUpdate ? 'Checking EAS server for new updates...' : 'Download latest features over-the-air'}
+            </Text>
+          </View>
+          <Text style={[styles.arrow, { color: colors.primary }]}>
+            {checkingUpdate ? '⏳' : 'Check ›'}
+          </Text>
+        </TouchableOpacity>
 
         <TouchableOpacity
           style={[
@@ -722,7 +791,7 @@ export default function SettingsScreen() {
                 <Text style={[styles.infoSectionText, { color: colors.textSecondary }]}>
                   • <Text style={{ fontWeight: 'bold', color: colors.text }}>Zero Data Loss</Text>: If your phone is lost, stolen, damaged, or replaced, simply install the app on your new phone and sign in with <Text style={{ fontWeight: 'bold', color: colors.primary }}>{user?.email}</Text>. 100% of your records immediately restore.
                   {'\n\n'}
-                  • <Text style={{ fontWeight: 'bold', color: colors.text }}>Manual Offline Backup</Text>: Tap "Full Excel Backup" anytime to download a multi-sheet spreadsheet containing your entire business ledger to your device or Google Drive.
+                  • <Text style={{ fontWeight: 'bold', color: colors.text }}>Manual Offline Backup</Text>: Tap &quot;Full Excel Backup&quot; anytime to download a multi-sheet spreadsheet containing your entire business ledger to your device or Google Drive.
                 </Text>
               </View>
 
