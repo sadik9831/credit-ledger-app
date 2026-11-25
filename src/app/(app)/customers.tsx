@@ -12,6 +12,7 @@ import {
   KeyboardAvoidingView,
 } from 'react-native';
 import { useState, useEffect, useContext } from 'react';
+import * as Contacts from 'expo-contacts';
 import { db } from '../../firebaseConfig';
 import {
   collection,
@@ -35,8 +36,17 @@ import {
   isDateInRange,
   formatDate,
   getTransactionTimestamp,
-  formatDateToYMD,
+  formatDateToDMY,
+  parseDateInput,
+  formatDateInputAsTyping,
 } from '../../utils/dateFilters';
+import {
+  allocatePaymentToCredits,
+  generatePaymentDescription,
+  getCreditRemainingBalances,
+  type CreditTransaction
+} from '../../utils/partialPayments';
+import { toTitleCase, formatTextInputAsTyping } from '../../utils/textFormatting';
 import { InvoiceGeneratorModal } from '../../components/InvoiceGeneratorModal';
 import { BillAttachment, sanitizeBillAttachment } from '../../utils/billAttachment';
 import {
@@ -50,6 +60,8 @@ interface Customer {
   phone?: string;
   place?: string;
   createdAt?: any;
+  isFavorite?: boolean;
+  lastTransactionAt?: any;
 }
 
 interface TransactionLineItem {
@@ -78,6 +90,17 @@ interface Transaction {
   notes?: string;
   invoicePhoto?: string;
   billAttachment?: BillAttachment | null;
+  // For partial payment tracking
+  originalCreditId?: string; // The credit transaction this payment applies to
+  remainingBalance?: number; // Remaining amount after this payment
+  isFullyPaid?: boolean;
+  // For split/partial payments
+  appliedToCredits?: {
+    creditId: string;
+    creditAmount: number;
+    amountPaid: number;
+    remainingAfter: number;
+  }[];
 }
 
 export default function CustomersScreen() {
@@ -98,6 +121,7 @@ export default function CustomersScreen() {
   const [showEditCustomerModal, setShowEditCustomerModal] = useState(false);
   const [showTransactionModal, setShowTransactionModal] = useState(false);
   const [showInvoiceModal, setShowInvoiceModal] = useState(false);
+  const [newlyAddedIds, setNewlyAddedIds] = useState<string[]>([]);
   const [viewingTransaction, setViewingTransaction] = useState<Transaction | null>(null);
   const [editingTransactionId, setEditingTransactionId] = useState<string | null>(null);
   const [attachedBill, setAttachedBill] = useState<BillAttachment | null>(null);
@@ -107,6 +131,108 @@ export default function CustomersScreen() {
     phone: '',
     place: '',
   });
+
+  // Function to toggle favorite status (optimistic instant update)
+  const toggleFavorite = async (customerId: string, currentStatus: boolean) => {
+    // Instant optimistic update
+    setCustomers(prev =>
+      prev.map(c => (c.id === customerId ? { ...c, isFavorite: !currentStatus } : c))
+    );
+    try {
+      await updateDoc(doc(db, 'customers', customerId), {
+        isFavorite: !currentStatus,
+      });
+    } catch (error) {
+      console.error('Error toggling favorite:', error);
+      // Revert on error
+      setCustomers(prev =>
+        prev.map(c => (c.id === customerId ? { ...c, isFavorite: currentStatus } : c))
+      );
+      Alert.alert('Error', 'Failed to update favorite status');
+    }
+  };
+
+  // Function to import customers from phone contacts
+  const importFromContacts = async () => {
+    try {
+      const { status } = await Contacts.requestPermissionsAsync();
+      if (status !== 'granted') {
+        Alert.alert(
+          'Permission Required',
+          'Contacts permission is required to import customers. Please grant permission in your device settings.',
+          [{ text: 'OK' }]
+        );
+        return;
+      }
+
+      const { data } = await Contacts.getContactsAsync({
+        fields: [Contacts.Fields.Name, Contacts.Fields.PhoneNumbers],
+      });
+
+      if (data.length > 0) {
+        const contactList = data.map(contact => ({
+          name: contact.name || 'Unknown',
+          phone: contact.phoneNumbers?.[0]?.number || '',
+        }));
+
+        // Show contacts selection modal
+        Alert.alert(
+          'Import Contacts',
+          `Found ${contactList.length} contacts. How many would you like to import?`,
+          [
+            { text: 'Cancel', style: 'cancel' },
+            { text: 'Import 10', onPress: () => importSelectedContacts(contactList.slice(0, 10)) },
+            { text: 'Import 20', onPress: () => importSelectedContacts(contactList.slice(0, 20)) },
+            { text: 'Import All', onPress: () => importSelectedContacts(contactList) },
+          ]
+        );
+      } else {
+        Alert.alert('No Contacts', 'No contacts found on this device.');
+      }
+    } catch (error) {
+      console.error('Error accessing contacts:', error);
+      Alert.alert('Error', 'Failed to access contacts. Please try again.');
+    }
+  };
+
+  const importSelectedContacts = async (contacts: {name: string, phone: string}[]) => {
+    if (!user) return;
+
+    Alert.alert('Importing...', `Importing ${contacts.length} contacts. Please wait.`);
+
+    try {
+      let importedCount = 0;
+      for (const contact of contacts) {
+        // Skip if contact name is empty
+        if (!contact.name.trim()) continue;
+
+        // Check if customer already exists by name or phone
+        const existingByName = customers.find(c => c.name.toLowerCase().trim() === contact.name.toLowerCase().trim());
+        const existingByPhone = contact.phone ? customers.find(c => c.phone === contact.phone) : null;
+
+        if (!existingByName && !existingByPhone) {
+          await addDoc(collection(db, 'customers'), {
+            userId: user.uid,
+            name: contact.name.trim(),
+            phone: contact.phone.trim(),
+            place: '',
+            isFavorite: false,
+            createdAt: new Date(),
+          });
+          importedCount++;
+        }
+      }
+
+      Alert.alert(
+        'Import Complete',
+        `Successfully imported ${importedCount} new customers.`,
+        [{ text: 'OK' }]
+      );
+    } catch (error) {
+      console.error('Error importing contacts:', error);
+      Alert.alert('Error', 'Failed to import some contacts. Please try again.');
+    }
+  };
 
   const [editCustomerData, setEditCustomerData] = useState({
     id: '',
@@ -120,7 +246,7 @@ export default function CustomersScreen() {
     amount: '',
     description: '',
     invoiceNo: '',
-    date: formatDateToYMD(),
+    date: formatDateToDMY(),
   });
 
   // Listen to customers
@@ -144,6 +270,8 @@ export default function CustomersScreen() {
   }, [user]);
 
   // Listen to all customer transactions to compute list-level balances
+  // Progressive loading: Initially load just the latest transaction per customer
+  // Then load full transaction history in background
   useEffect(() => {
     if (!user) return;
 
@@ -204,14 +332,15 @@ export default function CustomersScreen() {
     }
 
     try {
-      await addDoc(collection(db, 'customers'), {
+      const docRef = await addDoc(collection(db, 'customers'), {
         userId: user?.uid,
-        name: formData.name.trim(),
+        name: toTitleCase(formData.name.trim()),
         phone: formData.phone.trim(),
-        place: formData.place.trim(),
+        place: toTitleCase(formData.place.trim()),
         createdAt: new Date(),
       });
 
+      setNewlyAddedIds((prev) => [docRef.id, ...prev]);
       setFormData({ name: '', phone: '', place: '' });
       setShowAddModal(false);
       Alert.alert('Success', 'Customer added successfully');
@@ -239,9 +368,9 @@ export default function CustomersScreen() {
 
     try {
       await updateDoc(doc(db, 'customers', editCustomerData.id), {
-        name: editCustomerData.name.trim(),
+        name: toTitleCase(editCustomerData.name.trim()),
         phone: editCustomerData.phone.trim(),
-        place: editCustomerData.place.trim(),
+        place: toTitleCase(editCustomerData.place.trim()),
       });
 
       if (selectedCustomer?.id === editCustomerData.id) {
@@ -249,9 +378,9 @@ export default function CustomersScreen() {
           prev
             ? {
                 ...prev,
-                name: editCustomerData.name.trim(),
+                name: toTitleCase(editCustomerData.name.trim()),
                 phone: editCustomerData.phone.trim(),
-                place: editCustomerData.place.trim(),
+                place: toTitleCase(editCustomerData.place.trim()),
               }
             : null
         );
@@ -280,29 +409,46 @@ export default function CustomersScreen() {
     try {
       const now = new Date();
       let txDate = now;
-      if (transactionData.date && transactionData.date.trim()) {
-        const parts = transactionData.date.trim().split('-');
-        if (parts.length === 3) {
-          const y = parseInt(parts[0], 10);
-          const m = parseInt(parts[1], 10) - 1;
-          const d = parseInt(parts[2], 10);
-          const parsed = new Date(y, m, d, now.getHours(), now.getMinutes(), now.getSeconds());
-          if (!isNaN(parsed.getTime())) {
-            txDate = parsed;
-          }
-        }
+
+      // Parse date using smart date parser
+      const parsedDate = parseDateInput(transactionData.date);
+      if (parsedDate) {
+        txDate = parsedDate;
       }
 
       const sanitizedBill = sanitizeBillAttachment(attachedBill);
+
+      // For payment transactions, calculate smart allocation
+      let paymentBreakdown = null;
+      let enhancedDescription = transactionData.description.trim() ||
+        (transactionData.type === 'credit' ? 'Credit Purchase' : 'Payment Received');
+
+      if (transactionData.type === 'payment' && !editingTransactionId) {
+        // Get outstanding credits for this customer
+        const outstandingCredits: CreditTransaction[] = transactions
+          .filter(t => t.type === 'credit')
+          .map(t => ({
+            id: t.id,
+            amount: t.amount,
+            description: t.description,
+            date: t.date,
+            invoiceNo: t.invoiceNo,
+          }));
+
+        if (outstandingCredits.length > 0) {
+          paymentBreakdown = allocatePaymentToCredits(amt, outstandingCredits);
+          enhancedDescription = generatePaymentDescription(paymentBreakdown, amt);
+        }
+      }
+
       const payload: any = {
         type: transactionData.type,
         amount: amt,
-        description:
-          transactionData.description.trim() ||
-          (transactionData.type === 'credit' ? 'Credit Purchase' : 'Payment Received'),
+        description: enhancedDescription,
         ...(transactionData.invoiceNo.trim() ? { invoiceNo: transactionData.invoiceNo.trim() } : {}),
         billAttachment: sanitizedBill || null,
         date: txDate,
+        ...(paymentBreakdown ? { appliedToCredits: paymentBreakdown.appliedToCredits } : {}),
       };
 
       if (editingTransactionId) {
@@ -319,10 +465,19 @@ export default function CustomersScreen() {
           createdAt: now,
           ...payload,
         });
-        Alert.alert('Success', 'Transaction recorded with bill proof');
+
+        // Show informative alert for payments with breakdown
+        if (transactionData.type === 'payment' && paymentBreakdown && paymentBreakdown.appliedToCredits.length > 0) {
+          const msg = paymentBreakdown.overpaymentAmount > 0
+            ? `Payment recorded! Applied ₹${paymentBreakdown.totalApplied.toLocaleString('en-IN')} to ${paymentBreakdown.appliedToCredits.length} credit(s), ₹${paymentBreakdown.overpaymentAmount.toLocaleString('en-IN')} recorded as advance.`
+            : `Payment recorded! Applied to ${paymentBreakdown.appliedToCredits.length} credit transaction(s).`;
+          Alert.alert('Success', msg);
+        } else {
+          Alert.alert('Success', 'Transaction recorded with bill proof');
+        }
       }
 
-      setTransactionData({ type: 'credit', amount: '', description: '', invoiceNo: '', date: formatDateToYMD() });
+      setTransactionData({ type: 'credit', amount: '', description: '', invoiceNo: '', date: formatDateToDMY() });
       setAttachedBill(null);
       setShowTransactionModal(false);
     } catch (error) {
@@ -332,9 +487,17 @@ export default function CustomersScreen() {
   };
 
   const handleMarkCreditAsPaid = (creditTx: Transaction) => {
+    const creditRemainingMap = getCreditRemainingBalances(transactions);
+    const remainingBal = creditRemainingMap[creditTx.id] !== undefined ? creditRemainingMap[creditTx.id] : creditTx.amount;
+
+    if (remainingBal <= 0) {
+      Alert.alert('Already Paid', 'This credit transaction is already fully paid.');
+      return;
+    }
+
     const memo = creditTx.invoiceNo
       ? `Payment for Invoice ${creditTx.invoiceNo}`
-      : `Payment for ${creditTx.description || 'Credit purchase'}`;
+      : `Payment for ${creditTx.description || 'Credit purchase'} (₹${remainingBal.toLocaleString('en-IN')})`;
 
     const doCreatePayment = async () => {
       try {
@@ -343,16 +506,25 @@ export default function CustomersScreen() {
           customerId: selectedCustomer?.id || creditTx.customerId,
           userId: user?.uid,
           type: 'payment',
-          amount: creditTx.amount,
+          amount: remainingBal,
           description: memo,
           invoiceNo: creditTx.invoiceNo || '',
           date: now,
           createdAt: now,
+          appliedToCredits: [
+            {
+              creditId: creditTx.id,
+              creditAmount: creditTx.amount,
+              amountPaid: remainingBal,
+              remainingAfter: 0,
+              invoiceNo: creditTx.invoiceNo,
+            }
+          ],
         });
         setViewingTransaction(null);
         Alert.alert(
           'Payment Recorded! 🎉',
-          `Full payment of ₹${creditTx.amount.toLocaleString('en-IN')} has been recorded and deducted from customer balance.`
+          `Payment of ₹${remainingBal.toLocaleString('en-IN')} has been recorded and deducted from customer balance.`
         );
       } catch (err: any) {
         Alert.alert('Error', err.message || 'Could not record payment');
@@ -360,8 +532,8 @@ export default function CustomersScreen() {
     };
 
     Alert.alert(
-      'Mark as Paid',
-      `Record a new payment transaction of ₹${creditTx.amount.toLocaleString('en-IN')} to clear this credit purchase?`,
+      'Record Payment (Mark as Paid)',
+      `Record a payment of ₹${remainingBal.toLocaleString('en-IN')} to clear the remaining balance of this transaction?`,
       [
         { text: 'Cancel', style: 'cancel' },
         { text: 'Create Payment', style: 'default', onPress: doCreatePayment },
@@ -398,7 +570,7 @@ export default function CustomersScreen() {
       amount: transaction.amount.toString(),
       description: transaction.description,
       invoiceNo: transaction.invoiceNo || '',
-      date: formatDateToYMD(transaction.date),
+      date: formatDateToDMY(transaction.date),
     });
     setAttachedBill(
       transaction.billAttachment ||
@@ -460,6 +632,22 @@ export default function CustomersScreen() {
       (c.phone && c.phone.includes(searchQuery)) ||
       (c.place && c.place.toLowerCase().includes(searchQuery.toLowerCase()))
   );
+
+  // Sort customers: Newly added first, then Favorites, then alphabetically
+  const sortedCustomers = [...filteredCustomers].sort((a, b) => {
+    // Priority 1: Newly added customers (in newlyAddedIds and 0 transactions) come first
+    const aIsNew = newlyAddedIds.includes(a.id) && (customerBalances[a.id] === undefined || customerBalances[a.id] === 0) ? 1 : 0;
+    const bIsNew = newlyAddedIds.includes(b.id) && (customerBalances[b.id] === undefined || customerBalances[b.id] === 0) ? 1 : 0;
+    if (aIsNew !== bIsNew) return bIsNew - aIsNew;
+
+    // Priority 2: Favorites at the top
+    const aFav = a.isFavorite ? 1 : 0;
+    const bFav = b.isFavorite ? 1 : 0;
+    if (aFav !== bFav) return bFav - aFav;
+
+    // Priority 3: Alphabetical order by name
+    return a.name.localeCompare(b.name, 'en', { sensitivity: 'base' });
+  });
 
   // Filter transactions by selected date range
   const filteredTransactions = transactions.filter((t) =>
@@ -539,6 +727,15 @@ export default function CustomersScreen() {
               </Text>
             </View>
           </View>
+          <TouchableOpacity
+            style={[
+              styles.headerEditBtn,
+              { backgroundColor: selectedCustomer.isFavorite ? '#FBBF24' : 'rgba(255,255,255,0.2)', marginRight: 6 }
+            ]}
+            onPress={() => toggleFavorite(selectedCustomer.id, selectedCustomer.isFavorite || false)}
+          >
+            <Text style={styles.headerEditBtnText}>{selectedCustomer.isFavorite ? '⭐' : '☆'}</Text>
+          </TouchableOpacity>
           <TouchableOpacity
             style={styles.headerEditBtn}
             onPress={() => handleOpenEditCustomer(selectedCustomer)}
@@ -752,7 +949,7 @@ export default function CustomersScreen() {
               onPress={() => {
                 setEditingTransactionId(null);
                 setAttachedBill(null);
-                setTransactionData({ type: 'credit', amount: '', description: '', invoiceNo: '', date: formatDateToYMD() });
+                setTransactionData({ type: 'credit', amount: '', description: '', invoiceNo: '', date: formatDateToDMY() });
                 setShowTransactionModal(true);
               }}
             >
@@ -1105,20 +1302,27 @@ export default function CustomersScreen() {
                   </ScrollView>
 
                   {/* Mark as Paid Quick Action for Credit Invoices/Udhar */}
-                  {viewingTransaction.type === 'credit' && (
-                    <TouchableOpacity
-                      style={[
-                        styles.markPaidBtn,
-                        { backgroundColor: isDark ? '#065F46' : '#10B981' },
-                      ]}
-                      onPress={() => handleMarkCreditAsPaid(viewingTransaction)}
-                      activeOpacity={0.8}
-                    >
-                      <Text style={styles.markPaidBtnText}>
-                        💰 Record Payment (Mark as Paid - ₹{viewingTransaction.amount.toLocaleString('en-IN')})
-                      </Text>
-                    </TouchableOpacity>
-                  )}
+                  {viewingTransaction.type === 'credit' && (() => {
+                    const creditRemainingMap = getCreditRemainingBalances(transactions);
+                    const remainingBal = creditRemainingMap[viewingTransaction.id] !== undefined ? creditRemainingMap[viewingTransaction.id] : viewingTransaction.amount;
+                    return (
+                      <TouchableOpacity
+                        style={[
+                          styles.markPaidBtn,
+                          { backgroundColor: remainingBal > 0 ? (isDark ? '#065F46' : '#10B981') : colors.border },
+                        ]}
+                        onPress={() => handleMarkCreditAsPaid(viewingTransaction)}
+                        activeOpacity={0.8}
+                        disabled={remainingBal <= 0}
+                      >
+                        <Text style={styles.markPaidBtnText}>
+                          {remainingBal > 0
+                            ? `💰 Record Payment (Mark as Paid - ₹${remainingBal.toLocaleString('en-IN')})`
+                            : '✔ Fully Paid'}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })()}
 
                   {/* Action Buttons: Edit, Delete */}
                   <View style={styles.detailActionRow}>
@@ -1174,7 +1378,7 @@ export default function CustomersScreen() {
                   ]}
                   placeholder="Customer Name *"
                   value={editCustomerData.name}
-                  onChangeText={(text) => setEditCustomerData({ ...editCustomerData, name: text })}
+                  onChangeText={(text) => setEditCustomerData({ ...editCustomerData, name: formatTextInputAsTyping(text) })}
                   placeholderTextColor="#999"
                 />
 
@@ -1186,7 +1390,7 @@ export default function CustomersScreen() {
                   ]}
                   placeholder="e.g. Rampur, Main Market, Sector 4"
                   value={editCustomerData.place}
-                  onChangeText={(text) => setEditCustomerData({ ...editCustomerData, place: text })}
+                  onChangeText={(text) => setEditCustomerData({ ...editCustomerData, place: formatTextInputAsTyping(text) })}
                   placeholderTextColor="#999"
                 />
 
@@ -1284,17 +1488,26 @@ export default function CustomersScreen() {
 
                 {/* Requirement 9: Editable Transaction Date */}
                 <View style={{ marginBottom: 12 }}>
-                  <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>Transaction Date (YYYY-MM-DD)</Text>
+                  <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>Transaction Date (DD/MM/YYYY)</Text>
                   <TextInput
                     style={[
                       styles.input,
                       { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
                     ]}
-                    placeholder="YYYY-MM-DD (e.g. 2026-11-15)"
+                    placeholder="DD/MM/YYYY (e.g. 23/11/2026)"
                     value={transactionData.date}
-                    onChangeText={(text) => setTransactionData({ ...transactionData, date: text })}
+                    onChangeText={(text) => {
+                      // Smart format as user types: 23112026 → 23/11/2026
+                      const formatted = formatDateInputAsTyping(text);
+                      setTransactionData({ ...transactionData, date: formatted });
+                    }}
                     placeholderTextColor="#999"
+                    keyboardType="number-pad"
+                    maxLength={10}
                   />
+                  <Text style={{ fontSize: 10, color: colors.textSecondary, marginTop: 2 }}>
+                    Quick entry: Type 23112026 for 23/11/2026
+                  </Text>
                 </View>
 
                 <TextInput
@@ -1348,7 +1561,7 @@ export default function CustomersScreen() {
                       setShowTransactionModal(false);
                       setEditingTransactionId(null);
                       setAttachedBill(null);
-                      setTransactionData({ type: 'credit', amount: '', description: '', invoiceNo: '', date: formatDateToYMD() });
+                      setTransactionData({ type: 'credit', amount: '', description: '', invoiceNo: '', date: formatDateToDMY() });
                     }}
                   >
                     <Text style={[styles.cancelButtonText, { color: colors.text }]}>Cancel</Text>
@@ -1391,12 +1604,20 @@ export default function CustomersScreen() {
               {customers.length} total customers
             </Text>
           </View>
-          <TouchableOpacity
-            style={[styles.addButton, { backgroundColor: colors.secondary }]}
-            onPress={() => setShowAddModal(true)}
-          >
-            <Text style={styles.addButtonText}>+ Add Customer</Text>
-          </TouchableOpacity>
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            <TouchableOpacity
+              style={[styles.addButton, { backgroundColor: colors.accent }]}
+              onPress={importFromContacts}
+            >
+              <Text style={styles.addButtonText}>📱 Contacts</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.addButton, { backgroundColor: colors.secondary }]}
+              onPress={() => setShowAddModal(true)}
+            >
+              <Text style={styles.addButtonText}>+ Add Customer</Text>
+            </TouchableOpacity>
+          </View>
         </View>
 
         <TextInput
@@ -1411,7 +1632,7 @@ export default function CustomersScreen() {
         />
 
         <FlatList
-          data={filteredCustomers}
+          data={sortedCustomers}
           keyExtractor={(item) => item.id}
           renderItem={({ item }) => {
             const bal = customerBalances[item.id] || 0;
@@ -1420,7 +1641,7 @@ export default function CustomersScreen() {
                 <TouchableOpacity
                   style={[
                     styles.customerCard,
-                    { backgroundColor: colors.card, borderColor: colors.border },
+                    { backgroundColor: colors.card, borderColor: colors.border, flex: 1 },
                   ]}
                   onPress={() => setSelectedCustomer(item)}
                   activeOpacity={0.7}
@@ -1537,7 +1758,7 @@ export default function CustomersScreen() {
                 ]}
                 placeholder="Customer / Business Name *"
                 value={formData.name}
-                onChangeText={(text) => setFormData({ ...formData, name: text })}
+                onChangeText={(text) => setFormData({ ...formData, name: formatTextInputAsTyping(text) })}
                 placeholderTextColor="#999"
               />
 
@@ -1548,7 +1769,7 @@ export default function CustomersScreen() {
                 ]}
                 placeholder="Place / Village Name (e.g. Rampur, Main Market)"
                 value={formData.place}
-                onChangeText={(text) => setFormData({ ...formData, place: text })}
+                onChangeText={(text) => setFormData({ ...formData, place: formatTextInputAsTyping(text) })}
                 placeholderTextColor="#999"
               />
 
@@ -1601,7 +1822,7 @@ export default function CustomersScreen() {
               ]}
               placeholder="Customer Name *"
               value={editCustomerData.name}
-              onChangeText={(text) => setEditCustomerData({ ...editCustomerData, name: text })}
+              onChangeText={(text) => setEditCustomerData({ ...editCustomerData, name: formatTextInputAsTyping(text) })}
               placeholderTextColor="#999"
             />
 
@@ -1613,7 +1834,7 @@ export default function CustomersScreen() {
               ]}
               placeholder="e.g. Rampur, Main Market, Sector 4"
               value={editCustomerData.place}
-              onChangeText={(text) => setEditCustomerData({ ...editCustomerData, place: text })}
+              onChangeText={(text) => setEditCustomerData({ ...editCustomerData, place: formatTextInputAsTyping(text) })}
               placeholderTextColor="#999"
             />
 
@@ -1682,6 +1903,14 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
+  },
+  favoriteButton: {
+    width: 40,
+    height: 40,
+    borderRadius: 8,
+    borderWidth: 1.5,
+    justifyContent: 'center',
+    alignItems: 'center',
   },
   customerCard: {
     flex: 1,

@@ -21,6 +21,7 @@ import {
   doc,
   updateDoc,
   deleteDoc,
+  increment,
 } from 'firebase/firestore';
 import { AuthContext } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
@@ -28,6 +29,7 @@ import { useBusiness } from '../../context/BusinessContext';
 import { useRouter } from 'expo-router';
 import { InvoiceGeneratorModal } from '../../components/InvoiceGeneratorModal';
 import { formatDate } from '../../utils/dateFilters';
+import { checkAndAutoSyncBalances } from '../../utils/balanceSync';
 
 interface Stats {
   totalCustomers: number;
@@ -41,6 +43,7 @@ interface CustomerOption {
   name: string;
   phone?: string;
   place?: string;
+  currentBalance?: number;
 }
 
 interface QuickPaymentItem {
@@ -82,7 +85,7 @@ export default function DashboardScreen() {
   useEffect(() => {
     if (!user) return;
 
-    // Fetch customers
+    // Fetch customers with pre-aggregated balances for instant render (<1s)
     const customerQuery = query(
       collection(db, 'customers'),
       where('userId', '==', user.uid)
@@ -90,72 +93,52 @@ export default function DashboardScreen() {
 
     const unsubscribeCustomers = onSnapshot(customerQuery, (snapshot) => {
       const list: CustomerOption[] = [];
-      snapshot.forEach((doc) => {
-        const d = doc.data();
-        list.push({ id: doc.id, name: d.name, phone: d.phone, place: d.place });
+      let totalCustomerBalance = 0;
+      snapshot.forEach((docSnap) => {
+        const d = docSnap.data();
+        const bal = typeof d.currentBalance === 'number' ? d.currentBalance : 0;
+        totalCustomerBalance += bal;
+        list.push({
+          id: docSnap.id,
+          name: d.name,
+          phone: d.phone,
+          place: d.place,
+          currentBalance: bal,
+        });
       });
       setCustomers(list);
       setStats((prev) => ({
         ...prev,
         totalCustomers: snapshot.size,
+        totalCustomerBalance,
       }));
+
+      // Background check for legacy records that need balance calculation
+      checkAndAutoSyncBalances(user.uid, list);
     });
 
-    // Fetch vendors
+    // Fetch vendors with pre-aggregated balances
     const vendorQuery = query(
       collection(db, 'vendors'),
       where('userId', '==', user.uid)
     );
 
     const unsubscribeVendors = onSnapshot(vendorQuery, (snapshot) => {
+      let totalVendorBalance = 0;
+      const vendorList: { currentBalance?: number }[] = [];
+      snapshot.forEach((docSnap) => {
+        const d = docSnap.data();
+        const bal = typeof d.currentBalance === 'number' ? d.currentBalance : 0;
+        totalVendorBalance += bal;
+        vendorList.push({ currentBalance: d.currentBalance });
+      });
       setStats((prev) => ({
         ...prev,
         totalVendors: snapshot.size,
+        totalVendorBalance,
       }));
-    });
 
-    // Fetch customer transactions and calculate balance
-    const customerTransQuery = query(
-      collection(db, 'transactions'),
-      where('userId', '==', user.uid)
-    );
-
-    const unsubscribeCustomerTrans = onSnapshot(customerTransQuery, (snapshot) => {
-      let customerBalance = 0;
-      snapshot.forEach((doc) => {
-        const data = doc.data();
-        if (data.type === 'credit') {
-          customerBalance += data.amount || 0;
-        } else if (data.type === 'payment') {
-          customerBalance -= data.amount || 0;
-        }
-      });
-      setStats((prev) => ({
-        ...prev,
-        totalCustomerBalance: customerBalance,
-      }));
-    });
-
-    // Fetch vendor transactions and calculate balance
-    const vendorTransQuery = query(
-      collection(db, 'vendor_transactions'),
-      where('userId', '==', user.uid)
-    );
-
-    const unsubscribeVendorTrans = onSnapshot(vendorTransQuery, (snapshot) => {
-      let vendorBalance = 0;
-      snapshot.forEach((doc) => {
-        const data = doc.data();
-        if (data.type === 'debit') {
-          vendorBalance += data.amount || 0;
-        } else if (data.type === 'payment') {
-          vendorBalance -= data.amount || 0;
-        }
-      });
-      setStats((prev) => ({
-        ...prev,
-        totalVendorBalance: vendorBalance,
-      }));
+      checkAndAutoSyncBalances(user.uid, [], vendorList);
     });
 
     // Fetch quick payments
@@ -191,8 +174,6 @@ export default function DashboardScreen() {
     return () => {
       unsubscribeCustomers();
       unsubscribeVendors();
-      unsubscribeCustomerTrans();
-      unsubscribeVendorTrans();
       unsubscribeQuick();
     };
   }, [user]);
@@ -253,6 +234,20 @@ export default function DashboardScreen() {
             console.log('Linked transaction not found or already removed:', e);
           }
         }
+
+        if (editingPaymentItem.customerId) {
+          const oldAmt = editingPaymentItem.amount;
+          const diff = oldAmt - parsedAmount;
+          if (diff !== 0) {
+            try {
+              await updateDoc(doc(db, 'customers', editingPaymentItem.customerId), {
+                currentBalance: increment(diff),
+              });
+            } catch (e) {
+              console.log('Error updating customer currentBalance on edit:', e);
+            }
+          }
+        }
         Alert.alert('Success', 'Quick payment updated successfully!');
       } else {
         const now = new Date();
@@ -271,6 +266,14 @@ export default function DashboardScreen() {
             source: 'dashboard_quick_payment',
           });
           createdTransactionId = transDoc.id;
+
+          try {
+            await updateDoc(doc(db, 'customers', matchedCustomer.id), {
+              currentBalance: increment(-parsedAmount),
+            });
+          } catch (e) {
+            console.log('Error updating customer currentBalance on quick payment:', e);
+          }
         }
 
         await addDoc(collection(db, 'quick_payments'), {
@@ -320,6 +323,15 @@ export default function DashboardScreen() {
                   await deleteDoc(doc(db, 'transactions', payment.transactionId));
                 } catch (e) {
                   console.log('Linked transaction not found or already deleted:', e);
+                }
+              }
+              if (payment.customerId) {
+                try {
+                  await updateDoc(doc(db, 'customers', payment.customerId), {
+                    currentBalance: increment(payment.amount),
+                  });
+                } catch (e) {
+                  console.log('Error updating customer currentBalance on delete:', e);
                 }
               }
               if (editingPaymentItem?.id === payment.id) {

@@ -137,6 +137,7 @@ export function InvoiceGeneratorModal({
     { id: '1', name: '', quantity: '1', price: '' },
   ]);
   const [discount, setDiscount] = useState('');
+  const [discountType, setDiscountType] = useState<'percent' | 'rupees'>('percent');
   const [taxPercent, setTaxPercent] = useState('');
   const [notes, setNotes] = useState('Payment is due within 15 days. Thank you for your business!');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -231,7 +232,10 @@ export function InvoiceGeneratorModal({
 
   const subtotal = calculateSubtotal();
   const tax = (subtotal * (parseFloat(taxPercent) || 0)) / 100;
-  const discountVal = parseFloat(discount) || 0;
+  const discountNum = parseFloat(discount) || 0;
+  const discountVal = discountType === 'percent'
+    ? (subtotal * discountNum) / 100
+    : discountNum;
   const grandTotal = Math.max(0, subtotal + tax - discountVal);
 
   // Filter customers for dropdown search
@@ -827,13 +831,25 @@ export function InvoiceGeneratorModal({
             {/* Discount and Tax */}
             <View style={styles.row}>
               <View style={[styles.fieldGroup, { flex: 1, marginRight: 8 }]}>
-                <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>Discount (₹)</Text>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                  <Text style={[styles.fieldLabel, { color: colors.textSecondary, marginBottom: 0 }]}>
+                    Discount ({discountType === 'percent' ? '%' : '₹'})
+                  </Text>
+                  <TouchableOpacity
+                    onPress={() => setDiscountType(discountType === 'percent' ? 'rupees' : 'percent')}
+                    style={{ paddingHorizontal: 6, paddingVertical: 2, backgroundColor: colors.surfaceSecondary, borderRadius: 4, borderWidth: 1, borderColor: colors.border }}
+                  >
+                    <Text style={{ fontSize: 10, color: colors.primary, fontWeight: '700' }}>
+                      Switch to {discountType === 'percent' ? '₹ (Rupees)' : '% (Percent)'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
                 <TextInput
                   style={[
                     styles.input,
                     { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
                   ]}
-                  placeholder="0"
+                  placeholder={discountType === 'percent' ? 'e.g. 5' : 'e.g. 100'}
                   keyboardType="decimal-pad"
                   value={discount}
                   onChangeText={setDiscount}

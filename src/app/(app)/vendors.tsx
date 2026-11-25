@@ -23,6 +23,7 @@ import {
   doc,
   updateDoc,
   getDocs,
+  increment,
 } from 'firebase/firestore';
 import { AuthContext } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
@@ -47,6 +48,7 @@ interface Vendor {
   name: string;
   phone?: string;
   createdAt?: any;
+  currentBalance?: number;
 }
 
 interface TransactionLineItem {
@@ -83,7 +85,6 @@ export default function VendorsScreen() {
   const { profile } = useBusiness();
 
   const [vendors, setVendors] = useState<Vendor[]>([]);
-  const [vendorBalances, setVendorBalances] = useState<Record<string, number>>({});
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedVendor, setSelectedVendor] = useState<Vendor | null>(null);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
@@ -135,32 +136,7 @@ export default function VendorsScreen() {
     return unsubscribe;
   }, [user]);
 
-  // Fetch all vendor transactions to calculate list balances
-  useEffect(() => {
-    if (!user) return;
-
-    const q = query(
-      collection(db, 'vendor_transactions'),
-      where('userId', '==', user.uid)
-    );
-
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      const balances: Record<string, number> = {};
-      snapshot.forEach((docSnap) => {
-        const d = docSnap.data();
-        const vId = d.vendorId;
-        if (!vId) return;
-        if (!balances[vId]) balances[vId] = 0;
-        if (d.type === 'debit') balances[vId] += d.amount || 0;
-        else if (d.type === 'payment') balances[vId] -= d.amount || 0;
-      });
-      setVendorBalances(balances);
-    });
-
-    return unsubscribe;
-  }, [user]);
-
-  // Fetch selected vendor transactions
+  // Fetch selected vendor transactions on-demand (only when a vendor is opened)
   useEffect(() => {
     if (!selectedVendor || !user) return;
 
@@ -200,6 +176,7 @@ export default function VendorsScreen() {
         userId: user?.uid,
         name: formData.name.trim(),
         phone: formData.phone.trim(),
+        currentBalance: 0,
         createdAt: new Date(),
       });
 
@@ -282,11 +259,27 @@ export default function VendorsScreen() {
       };
 
       if (editingTransactionId) {
+        const prevTx = transactions.find((t) => t.id === editingTransactionId);
+        const prevImpact = prevTx ? (prevTx.type === 'debit' ? prevTx.amount : -prevTx.amount) : 0;
+        const newImpact = transactionData.type === 'debit' ? amt : -amt;
+        const delta = newImpact - prevImpact;
+
         await updateDoc(doc(db, 'vendor_transactions', editingTransactionId), {
           ...payload,
           date: isNaN(txDate.getTime()) ? now : txDate,
           updatedAt: now,
         });
+
+        if (delta !== 0) {
+          try {
+            await updateDoc(doc(db, 'vendors', selectedVendor.id), {
+              currentBalance: increment(delta),
+            });
+          } catch (e) {
+            console.log('Error updating vendor currentBalance on edit:', e);
+          }
+        }
+
         Alert.alert('Updated', 'Transaction updated successfully');
         setEditingTransactionId(null);
       } else {
@@ -297,6 +290,16 @@ export default function VendorsScreen() {
           createdAt: now,
           ...payload,
         });
+
+        const delta = transactionData.type === 'debit' ? amt : -amt;
+        try {
+          await updateDoc(doc(db, 'vendors', selectedVendor.id), {
+            currentBalance: increment(delta),
+          });
+        } catch (e) {
+          console.log('Error updating vendor currentBalance on create:', e);
+        }
+
         Alert.alert('Success', 'Transaction recorded with bill proof');
       }
 
@@ -317,8 +320,9 @@ export default function VendorsScreen() {
     const doCreatePayment = async () => {
       try {
         const now = new Date();
+        const targetVendorId = selectedVendor?.id || debitTx.vendorId;
         await addDoc(collection(db, 'vendor_transactions'), {
-          vendorId: selectedVendor?.id || debitTx.vendorId,
+          vendorId: targetVendorId,
           userId: user?.uid,
           type: 'payment',
           amount: debitTx.amount,
@@ -327,6 +331,15 @@ export default function VendorsScreen() {
           date: now,
           createdAt: now,
         });
+
+        try {
+          await updateDoc(doc(db, 'vendors', targetVendorId), {
+            currentBalance: increment(-debitTx.amount),
+          });
+        } catch (e) {
+          console.log('Error updating vendor currentBalance on payment:', e);
+        }
+
         setViewingTransaction(null);
         Alert.alert(
           'Payment Recorded! 🎉',
@@ -350,7 +363,19 @@ export default function VendorsScreen() {
   const deleteTransaction = (transactionId: string) => {
     const doDelete = async () => {
       try {
+        const txToDelete = transactions.find((t) => t.id === transactionId);
         await deleteDoc(doc(db, 'vendor_transactions', transactionId));
+
+        if (txToDelete && selectedVendor) {
+          const delta = txToDelete.type === 'debit' ? -txToDelete.amount : txToDelete.amount;
+          try {
+            await updateDoc(doc(db, 'vendors', selectedVendor.id), {
+              currentBalance: increment(delta),
+            });
+          } catch (e) {
+            console.log('Error updating vendor currentBalance on delete:', e);
+          }
+        }
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : 'An error occurred';
         Alert.alert('Error', errorMessage);
@@ -1212,7 +1237,7 @@ export default function VendorsScreen() {
           data={filteredVendors}
           keyExtractor={(item) => item.id}
           renderItem={({ item }) => {
-            const bal = vendorBalances[item.id] || 0;
+            const bal = typeof item.currentBalance === 'number' ? item.currentBalance : 0;
             return (
               <View style={styles.vendorRow}>
                 <TouchableOpacity

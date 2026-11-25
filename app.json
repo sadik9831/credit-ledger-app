@@ -22,7 +22,8 @@
       },
       "predictiveBackGestureEnabled": false,
       "permissions": [
-        "android.permission.RECORD_AUDIO"
+        "android.permission.RECORD_AUDIO",
+        "android.permission.READ_CONTACTS"
       ]
     },
     "web": {
@@ -53,6 +54,12 @@
         {
           "photosPermission": "The app accesses your photos to let you attach bill and receipt images.",
           "cameraPermission": "The app accesses your camera to let you take photos of bills and receipts."
+        }
+      ],
+      [
+        "expo-contacts",
+        {
+          "contactsPermission": "Allow Credit Ledger to access your contacts to easily add customers."
         }
       ]
     ],

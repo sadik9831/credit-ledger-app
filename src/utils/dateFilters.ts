@@ -58,7 +58,123 @@ export function getTransactionTimestamp(rawDateOrTx: any): number {
 }
 
 /**
- * Returns YYYY-MM-DD string for input fields
+ * Returns DD/MM/YYYY string for input fields (Indian format)
+ */
+export function formatDateToDMY(rawDate?: any): string {
+  if (!rawDate) {
+    const now = new Date();
+    return `${String(now.getDate()).padStart(2, '0')}/${String(now.getMonth() + 1).padStart(2, '0')}/${now.getFullYear()}`;
+  }
+  const ms = getTransactionTimestamp(rawDate);
+  if (!ms) {
+    const now = new Date();
+    return `${String(now.getDate()).padStart(2, '0')}/${String(now.getMonth() + 1).padStart(2, '0')}/${now.getFullYear()}`;
+  }
+  const d = new Date(ms);
+  return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`;
+}
+
+/**
+ * Smart date parser: converts various input formats to a Date object preserving current time of day
+ * Supports:
+ * - DD/MM/YYYY (23/11/2026)
+ * - DDMMYY (231126) → 23/11/2026
+ * - DDMMYYYY (23112026) → 23/11/2026
+ * - DD-MM-YYYY (23-11-2026)
+ * - YYYY-MM-DD (2026-11-23)
+ */
+export function parseDateInput(input: string): Date | null {
+  if (!input || !input.trim()) return null;
+
+  const cleaned = input.trim().replace(/\s+/g, '');
+  const now = new Date();
+  let resultDate: Date | null = null;
+
+  // Pattern 1: DDMMYY (6 digits) → DD/MM/20YY
+  if (/^\d{6}$/.test(cleaned)) {
+    const day = parseInt(cleaned.substring(0, 2), 10);
+    const month = parseInt(cleaned.substring(2, 4), 10);
+    const yearSuffix = parseInt(cleaned.substring(4, 6), 10);
+    const year = 2000 + yearSuffix;
+
+    if (day >= 1 && day <= 31 && month >= 1 && month <= 12) {
+      resultDate = new Date(year, month - 1, day);
+    }
+  }
+  // Pattern 2: DDMMYYYY (8 digits) → DD/MM/YYYY
+  else if (/^\d{8}$/.test(cleaned)) {
+    const day = parseInt(cleaned.substring(0, 2), 10);
+    const month = parseInt(cleaned.substring(2, 4), 10);
+    const year = parseInt(cleaned.substring(4, 8), 10);
+
+    if (day >= 1 && day <= 31 && month >= 1 && month <= 12 && year >= 1900 && year <= 2100) {
+      resultDate = new Date(year, month - 1, day);
+    }
+  }
+  // Pattern 3: DD/MM/YYYY or DD-MM-YYYY
+  else {
+    const dmyMatch = cleaned.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/);
+    if (dmyMatch) {
+      const day = parseInt(dmyMatch[1], 10);
+      const month = parseInt(dmyMatch[2], 10);
+      let year = parseInt(dmyMatch[3], 10);
+      if (year < 100) year = 2000 + year;
+
+      if (day >= 1 && day <= 31 && month >= 1 && month <= 12 && year >= 1900 && year <= 2100) {
+        resultDate = new Date(year, month - 1, day);
+      }
+    } else {
+      // Pattern 4: YYYY-MM-DD (ISO format)
+      const ymdMatch = cleaned.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+      if (ymdMatch) {
+        const year = parseInt(ymdMatch[1], 10);
+        const month = parseInt(ymdMatch[2], 10);
+        const day = parseInt(ymdMatch[3], 10);
+
+        if (day >= 1 && day <= 31 && month >= 1 && month <= 12 && year >= 1900 && year <= 2100) {
+          resultDate = new Date(year, month - 1, day);
+        }
+      } else {
+        const fallback = new Date(input);
+        if (!isNaN(fallback.getTime())) {
+          resultDate = fallback;
+        }
+      }
+    }
+  }
+
+  if (resultDate && !isNaN(resultDate.getTime())) {
+    // Preserve current time of day so morning vs evening entries on the same day sort correctly
+    resultDate.setHours(now.getHours(), now.getMinutes(), now.getSeconds(), now.getMilliseconds());
+    return resultDate;
+  }
+
+  return null;
+}
+
+/**
+ * Auto-formats date input as user types: 231126 → 23/11/2026, 23112026 → 23/11/2026
+ */
+export function formatDateInputAsTyping(input: string): string {
+  const cleaned = input.replace(/[^\d]/g, '');
+
+  if (cleaned.length <= 2) {
+    return cleaned;
+  } else if (cleaned.length <= 4) {
+    return `${cleaned.slice(0, 2)}/${cleaned.slice(2)}`;
+  } else if (cleaned.length === 6) {
+    // 231126 → 23/11/2026
+    return `${cleaned.slice(0, 2)}/${cleaned.slice(2, 4)}/20${cleaned.slice(4, 6)}`;
+  } else if (cleaned.length <= 8) {
+    return `${cleaned.slice(0, 2)}/${cleaned.slice(2, 4)}/${cleaned.slice(4)}`;
+  }
+
+  return `${cleaned.slice(0, 2)}/${cleaned.slice(2, 4)}/${cleaned.slice(4, 8)}`;
+}
+
+/**
+ * Returns YYYY-MM-DD string for input fields (legacy support)
+ * @deprecated Use formatDateToDMY for new code
  */
 export function formatDateToYMD(rawDate?: any): string {
   if (!rawDate) {
@@ -141,19 +257,18 @@ export function isDateInRange(
 }
 
 /**
- * Safely converts a Firestore timestamp or date object into a human-readable string.
+ * Safely converts a Firestore timestamp or date object into a human-readable DD/MM/YYYY string.
  */
-export function formatDate(rawDate: any, locale = 'en-IN'): string {
+export function formatDate(rawDate: any): string {
   if (!rawDate) return '—';
   try {
     const timestampMs = getTransactionTimestamp(rawDate);
     if (!timestampMs) return '—';
     const dateObj = new Date(timestampMs);
-    return dateObj.toLocaleDateString(locale, {
-      day: '2-digit',
-      month: 'short',
-      year: 'numeric',
-    });
+    const day = String(dateObj.getDate()).padStart(2, '0');
+    const month = String(dateObj.getMonth() + 1).padStart(2, '0');
+    const year = dateObj.getFullYear();
+    return `${day}/${month}/${year}`;
   } catch {
     return '—';
   }
