@@ -36,13 +36,7 @@ export function allocatePaymentToCredits(
   let remainingPayment = paymentAmount;
 
   // Sort credits by date (oldest first)
-  const sortedCredits = [...outstandingCredits].sort((a, b) => {
-    const aTime = a.date?.toMillis ? a.date.toMillis() :
-                  a.date?.getTime ? a.date.getTime() : 0;
-    const bTime = b.date?.toMillis ? b.date.toMillis() :
-                  b.date?.getTime ? b.date.getTime() : 0;
-    return aTime - bTime;
-  });
+  const sortedCredits = [...outstandingCredits].sort((a, b) => toMillis(a.date) - toMillis(b.date));
 
   for (const credit of sortedCredits) {
     if (remainingPayment <= 0) break;
@@ -68,34 +62,55 @@ export function allocatePaymentToCredits(
   };
 }
 
+const toMillis = (d: any): number =>
+  d?.toMillis ? d.toMillis() : d?.getTime ? d.getTime() : 0;
+
 /**
- * Calculates remaining balance for each credit transaction given all transactions (credits and payments) using FIFO
+ * Calculates remaining balance for each credit transaction given all transactions (credits and payments).
+ *
+ * Pass 1: payments that explicitly name the credits they settle (`appliedToCredits`) are applied
+ *         to those credits first (capped at what is still owed on each credit).
+ * Pass 2: any unallocated payment amount (and payments with no allocation) is applied FIFO,
+ *         oldest credit first.
  */
 export function getCreditRemainingBalances(transactions: any[]): Record<string, number> {
   const credits = transactions
     .filter(t => t.type === 'credit')
-    .sort((a, b) => {
-      const aTime = a.date?.toMillis ? a.date.toMillis() : a.date?.getTime ? a.date.getTime() : 0;
-      const bTime = b.date?.toMillis ? b.date.toMillis() : b.date?.getTime ? b.date.getTime() : 0;
-      return aTime - bTime;
-    });
+    .sort((a, b) => toMillis(a.date) - toMillis(b.date));
 
   const payments = transactions
     .filter(t => t.type === 'payment')
-    .sort((a, b) => {
-      const aTime = a.date?.toMillis ? a.date.toMillis() : a.date?.getTime ? a.date.getTime() : 0;
-      const bTime = b.date?.toMillis ? b.date.toMillis() : b.date?.getTime ? b.date.getTime() : 0;
-      return aTime - bTime;
-    });
+    .sort((a, b) => toMillis(a.date) - toMillis(b.date));
 
   const remainingMap: Record<string, number> = {};
   credits.forEach(c => {
-    remainingMap[c.id] = c.amount;
+    remainingMap[c.id] = Number(c.amount) || 0;
   });
 
-  // Allocate each payment FIFO across credits
-  for (const payment of payments) {
-    let pAmount = payment.amount;
+  // Pass 1: honour explicit allocations
+  const leftovers: number[] = payments.map(p => Number(p.amount) || 0);
+  payments.forEach((payment, idx) => {
+    const allocations: { creditId?: string; amountPaid?: number }[] = Array.isArray(payment.appliedToCredits)
+      ? payment.appliedToCredits
+      : [];
+    for (const alloc of allocations) {
+      if (leftovers[idx] <= 0) break;
+      if (!alloc?.creditId || remainingMap[alloc.creditId] === undefined) continue;
+      const applied = Math.min(
+        Number(alloc.amountPaid) || 0,
+        remainingMap[alloc.creditId],
+        leftovers[idx]
+      );
+      if (applied > 0) {
+        remainingMap[alloc.creditId] -= applied;
+        leftovers[idx] -= applied;
+      }
+    }
+  });
+
+  // Pass 2: allocate whatever is left FIFO across credits
+  for (let i = 0; i < payments.length; i++) {
+    let pAmount = leftovers[i];
     for (const credit of credits) {
       if (pAmount <= 0) break;
       const currentRemaining = remainingMap[credit.id] || 0;
@@ -108,6 +123,19 @@ export function getCreditRemainingBalances(transactions: any[]): Record<string, 
   }
 
   return remainingMap;
+}
+
+/**
+ * Removes undefined fields from allocations so Firestore never receives `undefined` values.
+ */
+export function sanitizeAllocations(allocations: PaymentAllocation[]): PaymentAllocation[] {
+  return allocations.map(a => ({
+    creditId: a.creditId,
+    creditAmount: a.creditAmount,
+    amountPaid: a.amountPaid,
+    remainingAfter: a.remainingAfter,
+    ...(a.invoiceNo ? { invoiceNo: a.invoiceNo } : {}),
+  }));
 }
 
 /**

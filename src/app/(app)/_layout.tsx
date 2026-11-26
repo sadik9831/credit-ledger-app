@@ -14,6 +14,7 @@ import { useTheme } from '../../context/ThemeContext';
 import { signOut } from 'firebase/auth';
 import { auth } from '../../firebaseConfig';
 import { router } from 'expo-router';
+import { useLedgerSync } from '../../utils/useLedgerSync';
 
 // Reference to the drawer navigation object
 const drawerNavRef: { current: any } = { current: null };
@@ -198,6 +199,10 @@ function LeftEdgeDrawerTrigger({ primaryColor }: { primaryColor: string }) {
 
 export default function AppLayout() {
   const { colors } = useTheme();
+  const { user } = useContext(AuthContext);
+
+  // Keeps transaction numbers, payment splits and auto-descriptions correct for all customers
+  useLedgerSync(user?.uid);
 
   return (
     <View style={{ flex: 1, position: 'relative' }}>

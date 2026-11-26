@@ -11,6 +11,7 @@ interface TransactionItem {
   amount: number;
   description: string;
   date: any;
+  txnNo?: string;
 }
 
 /**
@@ -78,7 +79,7 @@ export async function exportCustomerStatementPDF(
         const formattedDate = formatDate(t.date);
         return `
           <tr>
-            <td style="padding: 10px; border-bottom: 1px solid #E2E8F0; text-align: center;">${idx + 1}</td>
+            <td style="padding: 10px; border-bottom: 1px solid #E2E8F0; text-align: center; font-size: 11px; font-weight: bold; color: #1D4ED8;">${t.txnNo || idx + 1}</td>
             <td style="padding: 10px; border-bottom: 1px solid #E2E8F0;">${formattedDate}</td>
             <td style="padding: 10px; border-bottom: 1px solid #E2E8F0;">${t.description || '—'}</td>
             <td style="padding: 10px; border-bottom: 1px solid #E2E8F0; text-transform: capitalize;">
@@ -264,7 +265,7 @@ export async function exportCustomerStatementPDF(
           <table class="table">
             <thead>
               <tr>
-                <th style="width: 40px; text-align: center;">#</th>
+                <th style="width: 80px; text-align: center;">Txn No</th>
                 <th style="width: 100px;">Date</th>
                 <th>Description</th>
                 <th style="width: 140px;">Type</th>
