@@ -2,7 +2,7 @@
   "expo": {
     "name": "Credit Ledger",
     "slug": "credit-ledger-app",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "creditledgerapp",
@@ -24,7 +24,8 @@
       "permissions": [
         "android.permission.RECORD_AUDIO",
         "android.permission.READ_CONTACTS"
-      ]
+      ],
+      "googleServicesFile": "./google-services.json"
     },
     "web": {
       "output": "static",
@@ -61,7 +62,12 @@
         {
           "contactsPermission": "Allow Credit Ledger to access your contacts to easily add customers."
         }
-      ]
+      ],
+      "@react-native-firebase/app",
+      "@react-native-firebase/auth",
+      "expo-image",
+      "expo-status-bar",
+      "expo-web-browser"
     ],
     "experiments": {
       "typedRoutes": true,

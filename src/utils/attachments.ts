@@ -7,7 +7,7 @@
  * the file itself is downloaded only when a transaction's details are opened.
  */
 import { useEffect, useState } from 'react';
-import { collection, deleteDoc, doc, getDoc, setDoc } from 'firebase/firestore';
+import { collection, deleteDoc, doc, getDoc, setDoc } from '../firebase/firestore';
 import { db } from '../firebaseConfig';
 import { sanitizeBillAttachment, type BillAttachment } from './billAttachment';
 

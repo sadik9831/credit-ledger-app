@@ -26,7 +26,7 @@ import {
   setDoc,
   writeBatch,
   deleteField,
-} from 'firebase/firestore';
+} from '../../firebase/firestore';
 import { AuthContext } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
 import { useBusiness } from '../../context/BusinessContext';

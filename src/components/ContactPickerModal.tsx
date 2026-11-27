@@ -17,7 +17,7 @@ import {
   ContactField,
   requestPermissionsAsync as requestContactsPermission,
 } from 'expo-contacts';
-import { collection, doc, writeBatch } from 'firebase/firestore';
+import { collection, doc, writeBatch } from '../firebase/firestore';
 import { db } from '../firebaseConfig';
 import { useTheme } from '../context/ThemeContext';
 import { toTitleCase } from '../utils/textFormatting';

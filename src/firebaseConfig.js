@@ -1,47 +1,34 @@
-import { initializeApp, getApps, getApp } from 'firebase/app';
-import { initializeAuth, getAuth, getReactNativePersistence } from 'firebase/auth';
-import { initializeFirestore, persistentLocalCache } from 'firebase/firestore';
-import AsyncStorage from '@react-native-async-storage/async-storage';
-import { Platform } from 'react-native';
+/**
+ * Firebase setup — PHONES (React Native Firebase, native SDK).
+ *
+ * The Firebase project is configured natively from google-services.json (see app.json →
+ * android.googleServicesFile), so no web config / initializeApp call is needed here.
+ *
+ * Firestore keeps an offline copy of the data on the device by default: the app shows the
+ * last known data instantly, works without internet, uploads offline changes later, and
+ * downloads only what changed. Login is also kept natively until the user logs out.
+ *
+ * Website builds use firebaseConfig.web.js (Firebase JS SDK) instead.
+ */
+import { getApp } from '@react-native-firebase/app';
+import { getAuth } from '@react-native-firebase/auth';
+import { initializeFirestore, getFirestore } from '@react-native-firebase/firestore';
 
-// Your Firebase config from omni-project-1
-const firebaseConfig = {
-  apiKey: "AIzaSyCZS54vxyZWMh8Qu5OVuKABckhofOv5teE",
-  authDomain: "omni-project-1.firebaseapp.com",
-  projectId: "omni-project-1",
-  storageBucket: "omni-project-1.firebasestorage.app",
-  messagingSenderId: "273473449991",
-  appId: "1:273473449991:web:ec6d6cd53d113f2ec17aa2",
-  measurementId: "G-D8K2YDQL93"
-};
+const app = getApp();
 
-const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
+export const auth = getAuth(app);
 
-// Persistent authentication across app restarts (keeps user logged in until explicit logout)
-let authInstance;
-if (Platform.OS === 'web') {
-  authInstance = getAuth(app);
-} else {
-  try {
-    authInstance = initializeAuth(app, {
-      persistence: typeof getReactNativePersistence === 'function' ? getReactNativePersistence(AsyncStorage) : undefined,
-    });
-  } catch {
-    authInstance = getAuth(app);
-  }
-}
-
-// Persistent offline-first Firestore cache (eliminates 5-10 second loading latency)
+// Settings must be applied once, before the first read/write/listener.
 let dbInstance;
 try {
   dbInstance = initializeFirestore(app, {
-    localCache: persistentLocalCache(),
+    // Skip undefined fields on write instead of failing (matches the previous setup)
     ignoreUndefinedProperties: true,
+    // Offline disk cache is on by default; keep up to 200 MB of data on the device
+    cacheSizeBytes: 200 * 1024 * 1024,
   });
 } catch {
-  const { getFirestore } = require('firebase/firestore');
   dbInstance = getFirestore(app);
 }
 
-export const auth = authInstance;
 export const db = dbInstance;

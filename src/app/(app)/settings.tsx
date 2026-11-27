@@ -13,13 +13,21 @@ import { useState, useContext } from 'react';
 import { AuthContext } from '../../context/AuthContext';
 import { useTheme, ThemeMode } from '../../context/ThemeContext';
 import { useBusiness } from '../../context/BusinessContext';
-import { signOut, sendPasswordResetEmail } from 'firebase/auth';
+import { signOut, sendPasswordResetEmail } from '../../firebase/auth';
 import { auth, db } from '../../firebaseConfig';
-import { collection, query, where, getDocs } from 'firebase/firestore';
+import { collection, query, where, getDocs } from '../../firebase/firestore';
 import { router } from 'expo-router';
 import { exportMultiSheetExcel, exportJSON } from '../../utils/pdfExport';
 import { formatDate, formatDateForFileName, formatDateTime } from '../../utils/dateFilters';
 import * as Updates from 'expo-updates';
+import Constants from 'expo-constants';
+
+// Real app version (from app.json) and which over-the-air update is running
+const APP_VERSION = Constants.expoConfig?.version ?? '1.0.0';
+const UPDATE_LABEL =
+  Updates.isEmbeddedLaunch || !Updates.createdAt
+    ? 'built-in version'
+    : `update of ${formatDateTime(Updates.createdAt)}`;
 
 export default function SettingsScreen() {
   const { user } = useContext(AuthContext);
@@ -197,7 +205,7 @@ export default function SettingsScreen() {
       const backupPayload = {
         metadata: {
           appName: 'Credit Ledger',
-          version: '1.2.0',
+          version: APP_VERSION,
           exportedAt: new Date().toISOString(),
           userEmail: user?.email,
           userId: user?.uid,
@@ -336,7 +344,7 @@ export default function SettingsScreen() {
   const handleAboutApp = () => {
     Alert.alert(
       'About Credit Ledger',
-      'Credit Ledger App v1.2.0\n\n' +
+      `Credit Ledger App v${APP_VERSION} (${UPDATE_LABEL})\n\n` +
         'A comprehensive digital Udhar Khata (Credit & Debit Ledger) designed for retail stores, merchants, and small businesses.\n\n' +
         '• Customer & Vendor Ledgers\n' +
         '• WhatsApp & SMS Payment Reminders\n' +
@@ -592,7 +600,7 @@ export default function SettingsScreen() {
           <View style={styles.settingContent}>
             <Text style={[styles.settingTitle, { color: colors.text }]}>About Credit Ledger</Text>
             <Text style={[styles.settingSubtitle, { color: colors.textSecondary }]}>
-              Version 1.2.0 &bull; Release Notes & Features
+              Version {APP_VERSION} &bull; {UPDATE_LABEL}
             </Text>
           </View>
           <Text style={[styles.arrow, { color: colors.primary }]}>›</Text>

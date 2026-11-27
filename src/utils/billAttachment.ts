@@ -249,8 +249,9 @@ export async function pickBillFromDocument(): Promise<BillAttachment | null> {
 }
 
 /**
- * Shows a PDF bill full-screen for checking, without sending it anywhere.
- * Native: opens the system print preview (scrollable view of every page; printing or saving
+ * Shows a PDF bill for checking, without sending it anywhere.
+ * Android: opens it in the phone's PDF viewer app; if none is installed, falls back to the system print
+ * preview (scrollable view of every page; printing or saving
  * from there is optional). Web: opens the PDF in a new browser tab.
  */
 export async function previewBillPdf(attachment: BillAttachment) {
@@ -262,6 +263,28 @@ export async function previewBillPdf(attachment: BillAttachment) {
   if (Platform.OS === 'web') {
     await openOrShareBillAttachment(attachment);
     return;
+  }
+
+  // Android: open in the phone's PDF viewer app (Drive PDF viewer, Adobe, etc.)
+  if (Platform.OS === 'android') {
+    try {
+      const legacyFs = await import('expo-file-system/legacy');
+      const IntentLauncher = await import('expo-intent-launcher');
+      const base64Data = data.includes('base64,') ? data.split('base64,')[1] : data;
+      const safeName = (attachment.name || 'bill.pdf').replace(/[^a-zA-Z0-9._-]/g, '_');
+      const fileUri = `${legacyFs.cacheDirectory}${/\.pdf$/i.test(safeName) ? safeName : `${safeName}.pdf`}`;
+      await legacyFs.writeAsStringAsync(fileUri, base64Data, { encoding: legacyFs.EncodingType.Base64 });
+      const contentUri = await legacyFs.getContentUriAsync(fileUri);
+      await IntentLauncher.startActivityAsync('android.intent.action.VIEW', {
+        data: contentUri,
+        type: attachment.mimeType || 'application/pdf',
+        flags: 1, // FLAG_GRANT_READ_URI_PERMISSION: lets the viewer app read the file
+      });
+      return;
+    } catch (error) {
+      // No PDF app installed (or it failed) — fall back to the built-in print preview below
+      console.warn('Opening PDF in viewer app failed, using print preview:', error);
+    }
   }
 
   const uri = data.startsWith('data:')

@@ -12,7 +12,7 @@ import {
   Keyboard,
 } from 'react-native';
 import { useState } from 'react';
-import { signInWithEmailAndPassword, createUserWithEmailAndPassword, sendPasswordResetEmail } from 'firebase/auth';
+import { signInWithEmailAndPassword, createUserWithEmailAndPassword, sendPasswordResetEmail } from '../firebase/auth';
 import { auth } from '../firebaseConfig';
 import { router } from 'expo-router';
 import { useTheme } from '../context/ThemeContext';

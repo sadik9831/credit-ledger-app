@@ -11,7 +11,7 @@ import { Drawer } from 'expo-router/drawer';
 import { useContext, useState, useEffect } from 'react';
 import { AuthContext } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
-import { signOut } from 'firebase/auth';
+import { signOut } from '../../firebase/auth';
 import { auth } from '../../firebaseConfig';
 import { router } from 'expo-router';
 import { useLedgerSync } from '../../utils/useLedgerSync';

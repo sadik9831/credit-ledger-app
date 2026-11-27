@@ -7,7 +7,7 @@ import {
   query,
   where,
   writeBatch,
-} from 'firebase/firestore';
+} from '../firebase/firestore';
 import { db } from '../firebaseConfig';
 import {
   planLedgerSync,

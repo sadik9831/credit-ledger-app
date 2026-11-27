@@ -14,7 +14,7 @@ import {
 import * as Print from 'expo-print';
 import * as WebBrowser from 'expo-web-browser';
 import { db } from '../firebaseConfig';
-import { collection, addDoc, query, where, getDocs } from 'firebase/firestore';
+import { collection, addDoc, query, where, getDocs } from '../firebase/firestore';
 import { useBusiness } from '../context/BusinessContext';
 import { useTheme } from '../context/ThemeContext';
 import { formatDate, formatDateToDMY, parseDateInput, formatDateInputAsTyping } from '../utils/dateFilters';

@@ -5,7 +5,7 @@ import { ThemeProvider, useTheme } from '../context/ThemeContext';
 import { BusinessProvider } from '../context/BusinessContext';
 import { useEffect, useState } from 'react';
 import { auth } from '../firebaseConfig';
-import { onAuthStateChanged, User } from 'firebase/auth';
+import { onAuthStateChanged, User } from '../firebase/auth';
 import { ActivityIndicator, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 
