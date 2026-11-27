@@ -18,19 +18,9 @@ export function toTitleCase(text: string): string {
     .join(' ');
 }
 
-/**
- * Apply title case formatting as user types in a text input non-destructively
- * Capitalizes the first letter of each word as typed without forcing lowercase on subsequent letters,
- * preventing cursor jump and double-letter bugs (e.g. "Shaik Sadik").
+/*
+ * Note: don't rewrite a TextInput's value while the user types (e.g. to capitalise it).
+ * On Android, keyboards like Gboard are still composing the current word, and changing the
+ * text under them duplicates letters ("Shaik Sadik" → "Shaik Ssadik").
+ * Instead use `autoCapitalize="words"` on the input and apply `toTitleCase` on blur / save.
  */
-export function formatTextInputAsTyping(text: string): string {
-  if (!text) return '';
-
-  return text
-    .split(' ')
-    .map(word => {
-      if (word.length === 0) return '';
-      return word.charAt(0).toUpperCase() + word.slice(1);
-    })
-    .join(' ');
-}

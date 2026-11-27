@@ -1,0 +1,66 @@
+rules_version = '2';
+
+// Credit Ledger — Firestore security rules
+//
+// Every record stores the owner's Firebase Auth uid in `userId`.
+// A signed-in user can only read and write records whose userId is their own uid,
+// so each login is a completely separate, private ledger.
+//
+// Note: rules are not filters — every query the app makes must include
+// where('userId', '==', uid) or Firestore rejects it.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    // Existing record belongs to the signed-in user
+    function ownsExisting() {
+      return signedIn() && resource.data.userId == request.auth.uid;
+    }
+
+    // Record being written belongs to the signed-in user (also blocks changing the owner)
+    function ownsIncoming() {
+      return signedIn() && request.resource.data.userId == request.auth.uid;
+    }
+
+    match /customers/{id} {
+      allow read, delete: if ownsExisting();
+      allow create: if ownsIncoming();
+      allow update: if ownsExisting() && ownsIncoming();
+    }
+
+    match /transactions/{id} {
+      allow read, delete: if ownsExisting();
+      allow create: if ownsIncoming();
+      allow update: if ownsExisting() && ownsIncoming();
+    }
+
+    match /vendors/{id} {
+      allow read, delete: if ownsExisting();
+      allow create: if ownsIncoming();
+      allow update: if ownsExisting() && ownsIncoming();
+    }
+
+    match /vendor_transactions/{id} {
+      allow read, delete: if ownsExisting();
+      allow create: if ownsIncoming();
+      allow update: if ownsExisting() && ownsIncoming();
+    }
+
+    match /quick_payments/{id} {
+      allow read, delete: if ownsExisting();
+      allow create: if ownsIncoming();
+      allow update: if ownsExisting() && ownsIncoming();
+    }
+
+    // Business profile: one document per user, keyed by their uid
+    match /user_profiles/{uid} {
+      allow read, write: if signedIn() && request.auth.uid == uid;
+    }
+
+    // Everything else is denied by default
+  }
+}

@@ -15,6 +15,53 @@ export const DATE_FILTER_OPTIONS: DateFilterOption[] = [
 ];
 
 /**
+ * Parses a stored/typed date string to epoch ms (local time), 0 if invalid.
+ * Accepts DD/MM/YYYY and DD-MM-YYYY (the app's format) plus legacy YYYY-MM-DD.
+ * Never uses `new Date('01/11/2026')`, which JavaScript reads as 11 January (US order).
+ */
+export function parseDateString(value: string): number {
+  const s = (value || '').trim();
+  if (!s) return 0;
+
+  const dmy = s.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})(?:[ T].*)?$/);
+  if (dmy) {
+    const day = parseInt(dmy[1], 10);
+    const month = parseInt(dmy[2], 10);
+    const year = parseInt(dmy[3], 10);
+    if (day < 1 || day > 31 || month < 1 || month > 12) return 0;
+    const d = new Date(year, month - 1, day);
+    // Reject impossible dates like 31/02/2026 (which JS would roll into March)
+    return d.getMonth() === month - 1 ? d.getTime() : 0;
+  }
+
+  const ymd = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (ymd) {
+    const d = new Date(parseInt(ymd[1], 10), parseInt(ymd[2], 10) - 1, parseInt(ymd[3], 10));
+    return isNaN(d.getTime()) ? 0 : d.getTime();
+  }
+
+  // Full ISO timestamps (e.g. 2026-11-23T10:15:00.000Z) and other machine formats
+  if (/^\d{4}-\d{2}-\d{2}T/.test(s)) {
+    const ms = new Date(s).getTime();
+    return isNaN(ms) ? 0 : ms;
+  }
+  return 0;
+}
+
+/** DD-MM-YYYY for file names (slashes are not allowed in file names). */
+export function formatDateForFileName(rawDate?: any): string {
+  return formatDateToDMY(rawDate).replace(/\//g, '-');
+}
+
+/** DD/MM/YYYY HH:MM (24h) for timestamps shown to the user. */
+export function formatDateTime(rawDate?: any): string {
+  const ms = rawDate ? getTransactionTimestamp(rawDate) : Date.now();
+  if (!ms) return '—';
+  const d = new Date(ms);
+  return `${formatDateToDMY(d)} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+/**
  * Safely extracts millisecond timestamp from Firestore Timestamp, Date object, ISO string, or transaction object.
  * Prioritizes the user-specified transaction date so transactions sort strictly according to date.
  */
@@ -32,8 +79,8 @@ export function getTransactionTimestamp(rawDateOrTx: any): number {
       if (dateMs > 0) return dateMs;
     }
     if (rawDateOrTx.invoiceDate) {
-      const invMs = new Date(rawDateOrTx.invoiceDate).getTime();
-      if (!isNaN(invMs) && invMs > 0) return invMs;
+      const invMs = parseDateString(String(rawDateOrTx.invoiceDate));
+      if (invMs > 0) return invMs;
     }
     if (rawDateOrTx.createdAt) {
       const createdMs = getTransactionTimestamp(rawDateOrTx.createdAt);
@@ -53,8 +100,10 @@ export function getTransactionTimestamp(rawDateOrTx: any): number {
   if (typeof rawDateOrTx === 'number') {
     return rawDateOrTx > 10000000000 ? rawDateOrTx : rawDateOrTx * 1000;
   }
-  const parsed = new Date(rawDateOrTx).getTime();
-  return isNaN(parsed) ? 0 : parsed;
+  if (typeof rawDateOrTx === 'string') {
+    return parseDateString(rawDateOrTx);
+  }
+  return 0;
 }
 
 /**
@@ -235,19 +284,20 @@ export function isDateInRange(
       return timestampMs >= thirtyDaysAgo.getTime();
     }
     case 'custom': {
-      if (customStart) {
-        const start = new Date(customStart);
+      // Custom bounds may be Date objects or DD/MM/YYYY strings; incomplete input is ignored
+      const toMs = (v?: string | Date) =>
+        !v ? 0 : v instanceof Date ? v.getTime() : parseDateString(v);
+      const startMs = toMs(customStart);
+      if (startMs) {
+        const start = new Date(startMs);
         start.setHours(0, 0, 0, 0);
-        if (!isNaN(start.getTime()) && timestampMs < start.getTime()) {
-          return false;
-        }
+        if (timestampMs < start.getTime()) return false;
       }
-      if (customEnd) {
-        const end = new Date(customEnd);
+      const endMs = toMs(customEnd);
+      if (endMs) {
+        const end = new Date(endMs);
         end.setHours(23, 59, 59, 999);
-        if (!isNaN(end.getTime()) && timestampMs > end.getTime()) {
-          return false;
-        }
+        if (timestampMs > end.getTime()) return false;
       }
       return true;
     }

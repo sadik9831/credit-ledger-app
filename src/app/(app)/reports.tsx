@@ -28,6 +28,9 @@ import {
   DateRange,
   isDateInRange,
   formatDate,
+  formatDateToDMY,
+  formatDateInputAsTyping,
+  formatDateForFileName,
   getTransactionTimestamp,
 } from '../../utils/dateFilters';
 
@@ -41,14 +44,14 @@ interface TransactionReport {
   description: string;
   date: any;
   invoiceNo?: string;
+  /** Ledger transaction number: TXN-0001 (customers) / VTX-0001 (vendors) */
+  txnNo?: string;
   billAttachment?: any;
   invoicePhoto?: string;
 }
 
 function generateReportFilename(prefix = 'Credit_Ledger_Report') {
-  const now = new Date();
-  const dateStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-  return `${prefix}_${dateStr}`;
+  return `${prefix}_${formatDateForFileName()}`;
 }
 
 export default function ReportsScreen() {
@@ -138,6 +141,12 @@ export default function ReportsScreen() {
     };
   }, [user]);
 
+  // Transaction numbers of customer transactions, used to label linked quick payments
+  const customerTxnNoById: Record<string, string | undefined> = {};
+  rawCustomerTrans.forEach((t: any) => {
+    customerTxnNoById[t.id] = t.txnNo;
+  });
+
   // Combine and format transactions with resolved entity names
   const allTransactions: TransactionReport[] = [
     ...rawCustomerTrans.map((t) => ({
@@ -148,6 +157,7 @@ export default function ReportsScreen() {
       amount: t.amount || 0,
       description: t.description || 'Customer Transaction',
       invoiceNo: t.invoiceNo,
+      txnNo: t.txnNo,
       date: t.date,
       billAttachment: t.billAttachment,
       invoicePhoto: t.invoicePhoto,
@@ -160,6 +170,7 @@ export default function ReportsScreen() {
       amount: t.amount || 0,
       description: t.description || 'Vendor Transaction',
       invoiceNo: t.invoiceNo,
+      txnNo: t.txnNo,
       date: t.date,
       billAttachment: t.billAttachment,
       invoicePhoto: t.invoicePhoto,
@@ -172,6 +183,8 @@ export default function ReportsScreen() {
       type: 'payment',
       amount: t.amount || 0,
       description: t.description || 'Quick Dashboard Payment',
+      // Quick payments share the number of the customer transaction they created
+      txnNo: t.transactionId ? customerTxnNoById[t.transactionId] : undefined,
       date: t.date,
     })),
   ].sort((a, b) => {
@@ -187,8 +200,9 @@ export default function ReportsScreen() {
   const filteredTransactions = allTransactions.filter((t) => {
     // Search query filter
     if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase();
+      const q = searchQuery.toLowerCase().trim().replace(/^#/, '');
       const match =
+        (t.txnNo && t.txnNo.toLowerCase().includes(q)) ||
         t.name.toLowerCase().includes(q) ||
         t.description.toLowerCase().includes(q) ||
         (t.invoiceNo && t.invoiceNo.toLowerCase().includes(q)) ||
@@ -253,6 +267,7 @@ export default function ReportsScreen() {
       'Ledger Source',
       'Type',
       'Amount (INR)',
+      'Txn No',
       'Description / Memo',
       'Has Bill Attachment',
     ];
@@ -264,6 +279,7 @@ export default function ReportsScreen() {
       t.source === 'quick_payment' ? 'Quick Payment' : t.source === 'customer' ? 'Customer' : 'Vendor',
       t.type.toUpperCase(),
       t.amount,
+      t.txnNo || '-',
       t.description || '',
       t.billAttachment || t.invoicePhoto ? 'Yes' : 'No',
     ]);
@@ -282,7 +298,7 @@ export default function ReportsScreen() {
       Alert.alert('Notice', 'No transactions to export for the selected filter.');
       return;
     }
-    const headers = ['#', 'Date', 'Entity Name', 'Invoice / Bill No', 'Source', 'Type', 'Amount (INR)', 'Description'];
+    const headers = ['#', 'Date', 'Entity Name', 'Invoice / Bill No', 'Source', 'Type', 'Amount (INR)', 'Txn No', 'Description'];
     const rows = filteredTransactions.map((t, idx) => [
       idx + 1,
       formatDate(t.date),
@@ -291,6 +307,7 @@ export default function ReportsScreen() {
       t.source === 'quick_payment' ? 'Quick Payment' : t.source === 'customer' ? 'Customer' : 'Vendor',
       t.type,
       t.amount,
+      t.txnNo || '-',
       t.description,
     ]);
 
@@ -330,6 +347,8 @@ export default function ReportsScreen() {
             customerName: editPaymentName.trim(),
             amount: parsed,
             description: editPaymentDesc.trim() || 'Payment received (Quick Record)',
+            // Typed text is kept; blank lets the ledger sync write the payment split description
+            autoDescription: !editPaymentDesc.trim(),
           });
         } catch {
           // Ignore if linked transaction was not found
@@ -395,7 +414,7 @@ export default function ReportsScreen() {
               styles.searchInput,
               { backgroundColor: colors.card, borderColor: colors.border, color: colors.text },
             ]}
-            placeholder="🔍 Search transactions by name, memo, or amount..."
+            placeholder="🔍 Search by TXN/VTX no, name, memo, or amount..."
             value={searchQuery}
             onChangeText={setSearchQuery}
             placeholderTextColor="#999"
@@ -543,9 +562,11 @@ export default function ReportsScreen() {
                     styles.dateInput,
                     { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
                   ]}
-                  placeholder="YYYY-MM-DD"
+                  placeholder="DD/MM/YYYY"
                   value={customStart}
-                  onChangeText={setCustomStart}
+                  onChangeText={(text) => setCustomStart(formatDateInputAsTyping(text))}
+                  keyboardType="number-pad"
+                  maxLength={10}
                   placeholderTextColor="#999"
                 />
               </View>
@@ -557,9 +578,11 @@ export default function ReportsScreen() {
                     styles.dateInput,
                     { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
                   ]}
-                  placeholder="YYYY-MM-DD"
+                  placeholder="DD/MM/YYYY"
                   value={customEnd}
-                  onChangeText={setCustomEnd}
+                  onChangeText={(text) => setCustomEnd(formatDateInputAsTyping(text))}
+                  keyboardType="number-pad"
+                  maxLength={10}
                   placeholderTextColor="#999"
                 />
               </View>
@@ -572,8 +595,8 @@ export default function ReportsScreen() {
                 onPress={() => {
                   const now = new Date();
                   const start = new Date(now.getFullYear(), now.getMonth(), 1);
-                  setCustomStart(start.toISOString().split('T')[0]);
-                  setCustomEnd(now.toISOString().split('T')[0]);
+                  setCustomStart(formatDateToDMY(start));
+                  setCustomEnd(formatDateToDMY(now));
                 }}
               >
                 <Text style={[styles.shortcutText, { color: colors.text }]}>Month to Date</Text>
@@ -584,8 +607,8 @@ export default function ReportsScreen() {
                 onPress={() => {
                   const now = new Date();
                   const start = new Date(now.getTime() - 90 * 24 * 60 * 60 * 1000);
-                  setCustomStart(start.toISOString().split('T')[0]);
-                  setCustomEnd(now.toISOString().split('T')[0]);
+                  setCustomStart(formatDateToDMY(start));
+                  setCustomEnd(formatDateToDMY(now));
                 }}
               >
                 <Text style={[styles.shortcutText, { color: colors.text }]}>Last 90 Days</Text>
@@ -722,6 +745,9 @@ export default function ReportsScreen() {
                 >
                   <View style={styles.transactionHeader}>
                     <View style={{ flex: 1, marginRight: 8 }}>
+                      {item.txnNo ? (
+                        <Text style={[styles.txnNoText, { color: colors.primary }]}>#{item.txnNo}</Text>
+                      ) : null}
                       <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginBottom: 2 }}>
                         <Text style={[styles.transactionName, { color: colors.text }]}>
                           {item.name}
@@ -1124,6 +1150,12 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'flex-start',
     marginBottom: 8,
+  },
+  txnNoText: {
+    fontSize: 11,
+    fontWeight: '800',
+    letterSpacing: 0.3,
+    marginBottom: 2,
   },
   transactionName: {
     fontSize: 15,

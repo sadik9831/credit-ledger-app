@@ -51,7 +51,7 @@ import {
   type CreditAllocation,
   type PaymentResult,
 } from '../../utils/ledgerSync';
-import { toTitleCase, formatTextInputAsTyping } from '../../utils/textFormatting';
+import { toTitleCase } from '../../utils/textFormatting';
 import { InvoiceGeneratorModal } from '../../components/InvoiceGeneratorModal';
 import { BillAttachment, sanitizeBillAttachment } from '../../utils/billAttachment';
 import {
@@ -240,6 +240,8 @@ export default function CustomersScreen() {
 
     const q = query(
       collection(db, 'transactions'),
+      // userId filter is required by the Firestore security rules (each user sees only their data)
+      where('userId', '==', user.uid),
       where('customerId', '==', selectedCustomerId)
     );
 
@@ -596,6 +598,7 @@ export default function CustomersScreen() {
       try {
         const transQuery = query(
           collection(db, 'transactions'),
+          where('userId', '==', user?.uid ?? ''),
           where('customerId', '==', customerId)
         );
         const transSnapshot = await getDocs(transQuery);
@@ -700,7 +703,10 @@ export default function CustomersScreen() {
               ]}
               placeholder="Customer Name *"
               value={editCustomerData.name}
-              onChangeText={(text) => setEditCustomerData({ ...editCustomerData, name: formatTextInputAsTyping(text) })}
+              onChangeText={(text) => setEditCustomerData((prev) => ({ ...prev, name: text }))}
+              onBlur={() => setEditCustomerData((prev) => ({ ...prev, name: toTitleCase(prev.name) }))}
+              autoCapitalize="words"
+              autoCorrect={false}
               placeholderTextColor="#999"
             />
 
@@ -712,7 +718,10 @@ export default function CustomersScreen() {
               ]}
               placeholder="e.g. Rampur, Main Market, Sector 4"
               value={editCustomerData.place}
-              onChangeText={(text) => setEditCustomerData({ ...editCustomerData, place: formatTextInputAsTyping(text) })}
+              onChangeText={(text) => setEditCustomerData((prev) => ({ ...prev, place: text }))}
+              onBlur={() => setEditCustomerData((prev) => ({ ...prev, place: toTitleCase(prev.place) }))}
+              autoCapitalize="words"
+              autoCorrect={false}
               placeholderTextColor="#999"
             />
 
@@ -1232,7 +1241,7 @@ export default function CustomersScreen() {
                         </View>
                         {viewingTransaction.invoiceDate ? (
                           <Text style={[styles.invoiceBannerDate, { color: colors.textSecondary }]}>
-                            📅 Invoice Date: <Text style={{ fontWeight: '600', color: colors.text }}>{viewingTransaction.invoiceDate}</Text>
+                            📅 Invoice Date: <Text style={{ fontWeight: '600', color: colors.text }}>{formatDate(viewingTransaction.invoiceDate)}</Text>
                           </Text>
                         ) : null}
                       </View>
@@ -1907,7 +1916,10 @@ export default function CustomersScreen() {
                 ]}
                 placeholder="Customer / Business Name *"
                 value={formData.name}
-                onChangeText={(text) => setFormData({ ...formData, name: formatTextInputAsTyping(text) })}
+                onChangeText={(text) => setFormData((prev) => ({ ...prev, name: text }))}
+                onBlur={() => setFormData((prev) => ({ ...prev, name: toTitleCase(prev.name) }))}
+                autoCapitalize="words"
+                autoCorrect={false}
                 placeholderTextColor="#999"
               />
 
@@ -1918,7 +1930,10 @@ export default function CustomersScreen() {
                 ]}
                 placeholder="Place / Village Name (e.g. Rampur, Main Market)"
                 value={formData.place}
-                onChangeText={(text) => setFormData({ ...formData, place: formatTextInputAsTyping(text) })}
+                onChangeText={(text) => setFormData((prev) => ({ ...prev, place: text }))}
+                onBlur={() => setFormData((prev) => ({ ...prev, place: toTitleCase(prev.place) }))}
+                autoCapitalize="words"
+                autoCorrect={false}
                 placeholderTextColor="#999"
               />
 

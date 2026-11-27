@@ -3,7 +3,7 @@ import * as Sharing from 'expo-sharing';
 import { Platform, Alert } from 'react-native';
 import * as XLSX from 'xlsx';
 import { BusinessProfile } from '../context/BusinessContext';
-import { formatDate, formatDateToYMD } from './dateFilters';
+import { formatDate, formatDateForFileName } from './dateFilters';
 
 interface TransactionItem {
   id: string;
@@ -291,7 +291,7 @@ export async function exportCustomerStatementPDF(
     }
 
     const { uri } = await Print.printToFileAsync({ html });
-    const cleanFileName = `Customer_Statement_${customer.name}_${formatDateToYMD()}`;
+    const cleanFileName = `Customer_Statement_${customer.name}_${formatDateForFileName()}`;
     await shareNamedPdf(uri, cleanFileName);
   } catch (error) {
     console.error('Error generating PDF:', error);
@@ -322,7 +322,7 @@ export async function exportVendorStatementPDF(
         const formattedDate = formatDate(t.date);
         return `
           <tr>
-            <td style="padding: 10px; border-bottom: 1px solid #E2E8F0; text-align: center;">${idx + 1}</td>
+            <td style="padding: 10px; border-bottom: 1px solid #E2E8F0; text-align: center; font-size: 11px; font-weight: bold; color: #1D4ED8;">${t.txnNo || idx + 1}</td>
             <td style="padding: 10px; border-bottom: 1px solid #E2E8F0;">${formattedDate}</td>
             <td style="padding: 10px; border-bottom: 1px solid #E2E8F0;">${t.description || '—'}</td>
             <td style="padding: 10px; border-bottom: 1px solid #E2E8F0; text-transform: capitalize;">
@@ -506,7 +506,7 @@ export async function exportVendorStatementPDF(
           <table class="table">
             <thead>
               <tr>
-                <th style="width: 40px; text-align: center;">#</th>
+                <th style="width: 80px; text-align: center;">Txn No</th>
                 <th style="width: 100px;">Date</th>
                 <th>Description</th>
                 <th style="width: 140px;">Type</th>
@@ -531,7 +531,7 @@ export async function exportVendorStatementPDF(
     }
 
     const { uri } = await Print.printToFileAsync({ html });
-    const cleanFileName = `Vendor_Statement_${vendor.name}_${formatDateToYMD()}`;
+    const cleanFileName = `Vendor_Statement_${vendor.name}_${formatDateForFileName()}`;
     await shareNamedPdf(uri, cleanFileName);
   } catch (error) {
     console.error('Error generating vendor PDF:', error);
@@ -554,7 +554,7 @@ export async function exportReportsPDF(
         const isPos = t.type === 'credit' || t.type === 'debit';
         return `
           <tr>
-            <td style="padding: 8px; border-bottom: 1px solid #E2E8F0; text-align: center;">${idx + 1}</td>
+            <td style="padding: 8px; border-bottom: 1px solid #E2E8F0; text-align: center; font-size: 10px; font-weight: bold; color: #1D4ED8;">${t.txnNo || idx + 1}</td>
             <td style="padding: 8px; border-bottom: 1px solid #E2E8F0;">${formatDate(t.date)}</td>
             <td style="padding: 8px; border-bottom: 1px solid #E2E8F0;">
               <strong>${t.name || '—'}</strong><br/>
@@ -617,7 +617,7 @@ export async function exportReportsPDF(
           <table>
             <thead>
               <tr>
-                <th style="width: 30px; text-align: center;">#</th>
+                <th style="width: 70px; text-align: center;">Txn No</th>
                 <th style="width: 90px;">Date</th>
                 <th>Entity & Description</th>
                 <th style="width: 90px;">Source</th>
@@ -639,7 +639,7 @@ export async function exportReportsPDF(
     }
 
     const { uri } = await Print.printToFileAsync({ html });
-    const cleanFileName = `Credit_Ledger_Report_${formatDateToYMD()}`;
+    const cleanFileName = `Credit_Ledger_Report_${formatDateForFileName()}`;
     await shareNamedPdf(uri, cleanFileName);
   } catch (error) {
     console.error('Error generating report PDF:', error);

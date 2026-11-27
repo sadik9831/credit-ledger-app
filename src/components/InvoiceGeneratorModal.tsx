@@ -17,8 +17,9 @@ import { db } from '../firebaseConfig';
 import { collection, addDoc, query, where, getDocs } from 'firebase/firestore';
 import { useBusiness } from '../context/BusinessContext';
 import { useTheme } from '../context/ThemeContext';
-import { formatDate } from '../utils/dateFilters';
+import { formatDate, formatDateToDMY, parseDateInput, formatDateInputAsTyping } from '../utils/dateFilters';
 import { shareNamedPdf } from '../utils/pdfExport';
+import { toTitleCase } from '../utils/textFormatting';
 
 export interface InvoiceItem {
   id: string;
@@ -54,13 +55,6 @@ export function getFinancialYearString(date = new Date()): string {
   return `${startYear}-${endYearShort}`;
 }
 
-export function getTodayISODate(): string {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-}
 
 /**
  * Calculates the next sequential invoice number for this user and financial year.
@@ -127,7 +121,7 @@ export function InvoiceGeneratorModal({
 
   // Requirement 3: Standard format like INV/2026-27/001 & editable invoice date
   const [invoiceNumber, setInvoiceNumber] = useState('');
-  const [invoiceDate, setInvoiceDate] = useState(getTodayISODate());
+  const [invoiceDate, setInvoiceDate] = useState(formatDateToDMY());
 
   // Requirement 4: Searchable scroll-down customer dropdown
   const [customerSearch, setCustomerSearch] = useState('');
@@ -151,7 +145,7 @@ export function InvoiceGeneratorModal({
 
     queueMicrotask(() => {
       if (!isMounted) return;
-      setInvoiceDate(getTodayISODate());
+      setInvoiceDate(formatDateToDMY());
       setInvoiceNumber(`E-INV/${fy}/001`);
       setLoadingInvoiceNo(true);
 
@@ -265,6 +259,11 @@ export function InvoiceGeneratorModal({
       return;
     }
 
+    if (invoiceDate.trim() && !parseDateInput(invoiceDate)) {
+      Alert.alert('Invalid Date', 'Please enter the invoice date as DD/MM/YYYY (e.g. 23/11/2026).');
+      return;
+    }
+
     const validItems = items.filter((i) => i.name.trim() && (parseFloat(i.price) || 0) > 0);
     if (validItems.length === 0) {
       Alert.alert('Required', 'Please add at least one item with a valid price.');
@@ -286,9 +285,10 @@ export function InvoiceGeneratorModal({
         } else {
           const newDoc = await addDoc(collection(db, 'customers'), {
             userId,
-            name: customerName.trim(),
+            name: toTitleCase(customerName),
             phone: customerPhone.trim(),
             place: '',
+            isFavorite: false,
             createdAt: new Date(),
           });
           resolvedCustomerId = newDoc.id;
@@ -307,13 +307,8 @@ export function InvoiceGeneratorModal({
       });
 
       const now = new Date();
-      let finalDate: Date;
-      if (invoiceDate.trim() && invoiceDate.trim() !== getTodayISODate()) {
-        const parsed = new Date(invoiceDate.trim());
-        finalDate = isNaN(parsed.getTime()) ? now : parsed;
-      } else {
-        finalDate = now;
-      }
+      // DD/MM/YYYY input → Date (keeps the current time of day so same-day entries sort correctly)
+      const finalDate: Date = parseDateInput(invoiceDate) ?? now;
 
       // Store in transactions collection
       if (userId && resolvedCustomerId) {
@@ -326,7 +321,7 @@ export function InvoiceGeneratorModal({
             validItems.length > 0 ? ` (${validItems.map((i) => i.name.trim()).join(', ')})` : ''
           }`,
           invoiceNo: invoiceNumber.trim(),
-          invoiceDate: invoiceDate.trim() || getTodayISODate(),
+          invoiceDate: formatDateToDMY(finalDate),
           items: lineItemsData,
           subtotal,
           tax,
@@ -416,7 +411,7 @@ export function InvoiceGeneratorModal({
               <div>
                 <h2 class="inv-title">TAX INVOICE</h2>
                 <p class="inv-meta"><strong>Invoice No:</strong> ${invoiceNumber}</p>
-                <p class="inv-meta"><strong>Date:</strong> ${invoiceDate || formatDate(new Date())}</p>
+                <p class="inv-meta"><strong>Date:</strong> ${formatDate(parseDateInput(invoiceDate) ?? new Date())}</p>
               </div>
             </div>
 
@@ -587,9 +582,11 @@ export function InvoiceGeneratorModal({
                     styles.input,
                     { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
                   ]}
-                  placeholder="YYYY-MM-DD"
+                  placeholder="DD/MM/YYYY"
                   value={invoiceDate}
-                  onChangeText={setInvoiceDate}
+                  onChangeText={(text) => setInvoiceDate(formatDateInputAsTyping(text))}
+                  keyboardType="number-pad"
+                  maxLength={10}
                   placeholderTextColor="#999"
                 />
               </View>
@@ -739,6 +736,9 @@ export function InvoiceGeneratorModal({
                   placeholder="e.g. Ramesh Kumar"
                   value={customerName}
                   onChangeText={setCustomerName}
+                  onBlur={() => setCustomerName((prev) => toTitleCase(prev))}
+                  autoCapitalize="words"
+                  autoCorrect={false}
                   placeholderTextColor="#999"
                 />
               </View>

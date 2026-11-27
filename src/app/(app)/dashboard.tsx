@@ -229,6 +229,8 @@ export default function DashboardScreen() {
               customerName: paymentData.customerName.trim(),
               amount: parsedAmount,
               description: paymentData.description.trim() || 'Payment received (Quick Record)',
+              // Typed text is kept; blank lets the ledger sync write the payment split description
+              autoDescription: !paymentData.description.trim(),
             });
           } catch (e) {
             console.log('Linked transaction not found or already removed:', e);
@@ -261,6 +263,7 @@ export default function DashboardScreen() {
             type: 'payment',
             amount: parsedAmount,
             description: paymentData.description.trim() || 'Payment received (Quick Record)',
+            autoDescription: !paymentData.description.trim(),
             date: now,
             createdAt: now,
             source: 'dashboard_quick_payment',

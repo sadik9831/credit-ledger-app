@@ -18,7 +18,7 @@ import { auth, db } from '../../firebaseConfig';
 import { collection, query, where, getDocs } from 'firebase/firestore';
 import { router } from 'expo-router';
 import { exportMultiSheetExcel, exportJSON } from '../../utils/pdfExport';
-import { formatDate, formatDateToYMD } from '../../utils/dateFilters';
+import { formatDate, formatDateForFileName, formatDateTime } from '../../utils/dateFilters';
 import * as Updates from 'expo-updates';
 
 export default function SettingsScreen() {
@@ -144,7 +144,7 @@ export default function SettingsScreen() {
         ['Total Customer Transactions', data.transactions.length],
         ['Total Vendors', data.vendors.length],
         ['Total Vendor Transactions', data.vendorTransactions.length],
-        ['Backup Timestamp', new Date().toISOString()],
+        ['Backup Timestamp', formatDateTime()],
       ];
 
       const sheets = [
@@ -175,7 +175,7 @@ export default function SettingsScreen() {
         },
       ];
 
-      const cleanBackupDate = formatDateToYMD();
+      const cleanBackupDate = formatDateForFileName();
       await exportMultiSheetExcel(`Credit_Ledger_Full_Backup_${cleanBackupDate}`, sheets);
     } catch (err) {
       console.error('Backup error:', err);
@@ -204,7 +204,7 @@ export default function SettingsScreen() {
         vendorTransactions: data.vendorTransactions,
       };
 
-      const cleanBackupDate = formatDateToYMD();
+      const cleanBackupDate = formatDateForFileName();
       await exportJSON(`Credit_Ledger_Backup_${cleanBackupDate}`, backupPayload);
     } catch (err) {
       console.error('JSON backup error:', err);
