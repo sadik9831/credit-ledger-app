@@ -18,6 +18,8 @@ import {
   doc,
   updateDoc,
   deleteDoc,
+  Timestamp,
+  type QueryConstraint,
 } from 'firebase/firestore';
 import { AuthContext } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
@@ -31,6 +33,7 @@ import {
   formatDateToDMY,
   formatDateInputAsTyping,
   formatDateForFileName,
+  parseDateString,
   getTransactionTimestamp,
 } from '../../utils/dateFilters';
 
@@ -54,6 +57,84 @@ function generateReportFilename(prefix = 'Credit_Ledger_Report') {
   return `${prefix}_${formatDateForFileName()}`;
 }
 
+/**
+ * Start of the selected report period in ms (0 = all time / no lower bound).
+ * Used to download only that period instead of the whole history.
+ */
+function getRangeStartMs(range: DateRange, customStart: string): number {
+  const now = new Date();
+  switch (range) {
+    case 'today':
+      return new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    case 'week': {
+      const start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      start.setDate(start.getDate() - start.getDay()); // Sunday, same as isDateInRange
+      return start.getTime();
+    }
+    case 'month':
+      return new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+    case 'last30':
+      return new Date(now.getFullYear(), now.getMonth(), now.getDate() - 30).getTime();
+    case 'custom': {
+      const ms = customStart.length === 10 ? parseDateString(customStart) : 0;
+      return ms ? new Date(new Date(ms).setHours(0, 0, 0, 0)).getTime() : 0;
+    }
+    default:
+      return 0;
+  }
+}
+
+/**
+ * Live-subscribes to one of the user's transaction collections, limited to records dated on or
+ * after `startMs` (0 = everything).
+ *
+ * The date-limited query needs a composite index (userId ↑, date ↑) per collection. Until that
+ * index exists Firestore rejects the query, and we fall back to loading the full history
+ * (the old behaviour) — the screen filters by date either way.
+ */
+function subscribeInRange(
+  collectionName: string,
+  userId: string,
+  startMs: number,
+  onData: (rows: any[]) => void
+): () => void {
+  const toRows = (snap: any) => {
+    const list: any[] = [];
+    snap.forEach((d: any) => list.push({ id: d.id, ...d.data() }));
+    return list;
+  };
+
+  const base: QueryConstraint[] = [where('userId', '==', userId)];
+  let unsubscribe = () => {};
+  let stopped = false;
+
+  const subscribeAll = () => {
+    unsubscribe = onSnapshot(query(collection(db, collectionName), ...base), (snap) => onData(toRows(snap)));
+  };
+
+  if (!startMs) {
+    subscribeAll();
+  } else {
+    unsubscribe = onSnapshot(
+      query(collection(db, collectionName), ...base, where('date', '>=', Timestamp.fromMillis(startMs))),
+      (snap) => onData(toRows(snap)),
+      (error) => {
+        if (stopped) return;
+        console.warn(
+          `[reports] date-limited query on ${collectionName} unavailable (${(error as { code?: string }).code ?? 'error'}); loading full history.`,
+          error.message
+        );
+        subscribeAll();
+      }
+    );
+  }
+
+  return () => {
+    stopped = true;
+    unsubscribe();
+  };
+}
+
 export default function ReportsScreen() {
   const { user } = useContext(AuthContext);
   const { colors, isDark } = useTheme();
@@ -67,7 +148,7 @@ export default function ReportsScreen() {
 
   const [searchQuery, setSearchQuery] = useState('');
   const [sourceFilter, setSourceFilter] = useState<'all' | 'customer' | 'vendor' | 'payment'>('all');
-  const [dateFilter, setDateFilter] = useState<DateRange>('all');
+  const [dateFilter, setDateFilter] = useState<DateRange>('month');
   const [customStart, setCustomStart] = useState('');
   const [customEnd, setCustomEnd] = useState('');
 
@@ -109,37 +190,23 @@ export default function ReportsScreen() {
     };
   }, [user]);
 
-  // Load all 3 transaction streams
+  // Earliest date the selected period needs (0 = all time). Only that period is downloaded.
+  const rangeStartMs = getRangeStartMs(dateFilter, customStart);
+
+  // Load all 3 transaction streams for the selected period
   useEffect(() => {
     if (!user) return;
 
-    const custTransQuery = query(collection(db, 'transactions'), where('userId', '==', user.uid));
-    const unsubCustTrans = onSnapshot(custTransQuery, (snap) => {
-      const list: any[] = [];
-      snap.forEach((d) => list.push({ id: d.id, ...d.data() }));
-      setRawCustomerTrans(list);
-    });
-
-    const vendTransQuery = query(collection(db, 'vendor_transactions'), where('userId', '==', user.uid));
-    const unsubVendTrans = onSnapshot(vendTransQuery, (snap) => {
-      const list: any[] = [];
-      snap.forEach((d) => list.push({ id: d.id, ...d.data() }));
-      setRawVendorTrans(list);
-    });
-
-    const quickQuery = query(collection(db, 'quick_payments'), where('userId', '==', user.uid));
-    const unsubQuick = onSnapshot(quickQuery, (snap) => {
-      const list: any[] = [];
-      snap.forEach((d) => list.push({ id: d.id, ...d.data() }));
-      setRawQuickPayments(list);
-    });
+    const unsubCustTrans = subscribeInRange('transactions', user.uid, rangeStartMs, setRawCustomerTrans);
+    const unsubVendTrans = subscribeInRange('vendor_transactions', user.uid, rangeStartMs, setRawVendorTrans);
+    const unsubQuick = subscribeInRange('quick_payments', user.uid, rangeStartMs, setRawQuickPayments);
 
     return () => {
       unsubCustTrans();
       unsubVendTrans();
       unsubQuick();
     };
-  }, [user]);
+  }, [user, rangeStartMs]);
 
   // Transaction numbers of customer transactions, used to label linked quick payments
   const customerTxnNoById: Record<string, string | undefined> = {};

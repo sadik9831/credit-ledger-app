@@ -189,6 +189,11 @@ export default function SettingsScreen() {
     setBackingUp(true);
     try {
       const data = await fetchAllUserData();
+      // Bill photos/PDFs live in their own collection; include them so the backup is complete
+      const attachSnap = await getDocs(
+        query(collection(db, 'attachments'), where('userId', '==', user?.uid ?? ''))
+      );
+      const attachments = attachSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
       const backupPayload = {
         metadata: {
           appName: 'Credit Ledger',
@@ -202,6 +207,7 @@ export default function SettingsScreen() {
         customerTransactions: data.transactions,
         vendors: data.vendors,
         vendorTransactions: data.vendorTransactions,
+        attachments,
       };
 
       const cleanBackupDate = formatDateForFileName();

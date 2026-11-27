@@ -23,7 +23,7 @@ import {
   doc,
   updateDoc,
   getDocs,
-  increment,
+  setDoc,
   writeBatch,
   deleteField,
 } from 'firebase/firestore';
@@ -41,7 +41,8 @@ import {
   parseDateInput,
   formatDateInputAsTyping,
 } from '../../utils/dateFilters';
-import { BillAttachment, sanitizeBillAttachment } from '../../utils/billAttachment';
+import { BillAttachment } from '../../utils/billAttachment';
+import { saveTransactionAttachment, deleteAttachment } from '../../utils/attachments';
 import { toTitleCase } from '../../utils/textFormatting';
 import {
   computeLedger,
@@ -282,7 +283,6 @@ export default function VendorsScreen() {
     try {
       const now = new Date();
       const txDate = parseDateInput(transactionData.date) ?? now;
-      const sanitizedBill = sanitizeBillAttachment(attachedBill);
 
       const isPayment = transactionData.type === 'payment';
       const userDescription = transactionData.description.trim();
@@ -329,17 +329,25 @@ export default function VendorsScreen() {
         type: transactionData.type,
         amount: amt,
         description,
-        billAttachment: sanitizedBill || null,
       };
 
-      if (editingTransactionId) {
-        const prevTx = transactions.find((t) => t.id === editingTransactionId);
-        const prevImpact = prevTx ? (prevTx.type === 'debit' ? prevTx.amount : -prevTx.amount) : 0;
-        const newImpact = transactionData.type === 'debit' ? amt : -amt;
-        const delta = newImpact - prevImpact;
+      // Bill photo/PDF is stored separately (attachments collection); the transaction keeps a reference
+      const txRef = editingTransactionId
+        ? doc(db, 'vendor_transactions', editingTransactionId)
+        : doc(collection(db, 'vendor_transactions'));
+      const savedBill = await saveTransactionAttachment(
+        user?.uid ?? '',
+        attachedBill,
+        original?.billAttachment,
+        { collection: 'vendor_transactions', id: txRef.id }
+      );
+      payload.billAttachment = savedBill;
 
-        await updateDoc(doc(db, 'vendor_transactions', editingTransactionId), {
+      // Vendor balances are recalculated exactly by the background ledger sync
+      if (editingTransactionId) {
+        await updateDoc(txRef, {
           ...payload,
+          invoicePhoto: deleteField(),
           invoiceNo: trimmedInvoiceNo ? trimmedInvoiceNo : deleteField(),
           appliedToCredits: split ? split.appliedToCredits : deleteField(),
           advanceAmount: split ? split.advanceAmount : deleteField(),
@@ -349,20 +357,10 @@ export default function VendorsScreen() {
           updatedAt: now,
         });
 
-        if (delta !== 0) {
-          try {
-            await updateDoc(doc(db, 'vendors', selectedVendor.id), {
-              currentBalance: increment(delta),
-            });
-          } catch (e) {
-            console.log('Error updating vendor currentBalance on edit:', e);
-          }
-        }
-
         Alert.alert('Updated', 'Transaction updated successfully');
         setEditingTransactionId(null);
       } else {
-        await addDoc(collection(db, 'vendor_transactions'), {
+        await setDoc(txRef, {
           vendorId: selectedVendor.id,
           userId: user?.uid,
           date: txDate,
@@ -378,15 +376,6 @@ export default function VendorsScreen() {
             : {}),
         });
 
-        const delta = transactionData.type === 'debit' ? amt : -amt;
-        try {
-          await updateDoc(doc(db, 'vendors', selectedVendor.id), {
-            currentBalance: increment(delta),
-          });
-        } catch (e) {
-          console.log('Error updating vendor currentBalance on create:', e);
-        }
-
         // Show the split for payments: which bill (by transaction no) got how much
         if (split && split.appliedToCredits.length > 0) {
           const lines = split.appliedToCredits.map(
@@ -399,7 +388,7 @@ export default function VendorsScreen() {
           }
           Alert.alert('Payment Recorded', `Settled against:\n${lines.join('\n')}`);
         } else {
-          Alert.alert('Success', sanitizedBill ? 'Transaction recorded with bill proof' : 'Transaction recorded');
+          Alert.alert('Success', savedBill ? 'Transaction recorded with bill proof' : 'Transaction recorded');
         }
       }
 
@@ -450,14 +439,6 @@ export default function VendorsScreen() {
           advanceAmount: 0,
         });
 
-        try {
-          await updateDoc(doc(db, 'vendors', targetVendorId), {
-            currentBalance: increment(-remainingBal),
-          });
-        } catch (e) {
-          console.log('Error updating vendor currentBalance on payment:', e);
-        }
-
         setViewingTransaction(null);
         Alert.alert(
           'Payment Recorded! 🎉',
@@ -483,17 +464,7 @@ export default function VendorsScreen() {
       try {
         const txToDelete = transactions.find((t) => t.id === transactionId);
         await deleteDoc(doc(db, 'vendor_transactions', transactionId));
-
-        if (txToDelete && selectedVendor) {
-          const delta = txToDelete.type === 'debit' ? -txToDelete.amount : txToDelete.amount;
-          try {
-            await updateDoc(doc(db, 'vendors', selectedVendor.id), {
-              currentBalance: increment(delta),
-            });
-          } catch (e) {
-            console.log('Error updating vendor currentBalance on delete:', e);
-          }
-        }
+        await deleteAttachment(txToDelete?.billAttachment?.attachmentId);
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : 'An error occurred';
         Alert.alert('Error', errorMessage);
@@ -547,7 +518,13 @@ export default function VendorsScreen() {
 
         // Delete transactions first (awaited, in batches of ≤450), then the vendor last,
         // so a failure never leaves orphaned ledger entries
-        const refs = transSnapshot.docs.map((d) => d.ref);
+        const refs = [
+          ...transSnapshot.docs.map((d) => d.ref),
+          ...transSnapshot.docs
+            .map((d) => d.data().billAttachment?.attachmentId as string | undefined)
+            .filter((id): id is string => !!id)
+            .map((id) => doc(db, 'attachments', id)),
+        ];
         for (let i = 0; i < refs.length; i += 450) {
           const batch = writeBatch(db);
           refs.slice(i, i + 450).forEach((ref) => batch.delete(ref));

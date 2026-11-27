@@ -2,13 +2,21 @@ import { Alert, Platform } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import * as DocumentPicker from 'expo-document-picker';
 import * as Sharing from 'expo-sharing';
+import * as Print from 'expo-print';
 
 export interface BillAttachment {
   type: 'image' | 'pdf';
   name: string;
-  data: string; // Base64 data URL: data:image/jpeg;base64,... or data:application/pdf;base64,...
+  /**
+   * Base64 data URL: data:image/jpeg;base64,... or data:application/pdf;base64,...
+   * Present for a newly picked file and once loaded; NOT stored on transactions —
+   * the file lives in the `attachments` collection (see utils/attachments.ts).
+   */
+  data?: string;
   mimeType: string;
   size?: number; // Size in bytes
+  /** Id of the `attachments` document holding the file data */
+  attachmentId?: string;
 }
 
 /**
@@ -241,15 +249,54 @@ export async function pickBillFromDocument(): Promise<BillAttachment | null> {
 }
 
 /**
- * Opens or shares a bill attachment (photo or PDF) for inspection and verification
+ * Shows a PDF bill full-screen for checking, without sending it anywhere.
+ * Native: opens the system print preview (scrollable view of every page; printing or saving
+ * from there is optional). Web: opens the PDF in a new browser tab.
+ */
+export async function previewBillPdf(attachment: BillAttachment) {
+  const data = attachment.data;
+  if (!data) {
+    Alert.alert('Please wait', 'The bill is still loading. Try again in a moment.');
+    return;
+  }
+  if (Platform.OS === 'web') {
+    await openOrShareBillAttachment(attachment);
+    return;
+  }
+
+  const uri = data.startsWith('data:')
+    ? data
+    : `data:${attachment.mimeType || 'application/pdf'};base64,${data}`;
+  try {
+    await Print.printAsync({ uri });
+  } catch (error: any) {
+    // iOS rejects when the preview is closed without printing — that's fine
+    const message = String(error?.message || '');
+    if (/cancel|did not complete|not completed/i.test(message)) return;
+    console.error('PDF preview error:', error);
+    Alert.alert('Could not open PDF', 'Use Share to open it in another app.', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Share', onPress: () => openOrShareBillAttachment(attachment) },
+    ]);
+  }
+}
+
+/**
+ * Shares a bill attachment (photo or PDF) via the system share sheet (WhatsApp, Drive, etc.)
  */
 export async function openOrShareBillAttachment(attachment: BillAttachment) {
+  // Stored bills are downloaded on demand; callers pass the loaded file
+  const data = attachment.data;
+  if (!data) {
+    Alert.alert('Please wait', 'The bill is still loading. Try again in a moment.');
+    return;
+  }
   try {
     if (Platform.OS === 'web') {
       if (attachment.type === 'pdf') {
-        const base64Content = attachment.data.includes('base64,')
-          ? attachment.data.split('base64,')[1]
-          : attachment.data;
+        const base64Content = data.includes('base64,')
+          ? data.split('base64,')[1]
+          : data;
         const byteCharacters = atob(base64Content);
         const byteNumbers = new Array(byteCharacters.length);
         for (let i = 0; i < byteCharacters.length; i++) {
@@ -260,16 +307,16 @@ export async function openOrShareBillAttachment(attachment: BillAttachment) {
         const blobUrl = URL.createObjectURL(blob);
         window.open(blobUrl, '_blank');
       } else {
-        window.open(attachment.data, '_blank');
+        window.open(data, '_blank');
       }
       return;
     }
 
     // Native: write to temporary cache and share/open
     const legacyFs = await import('expo-file-system/legacy');
-    const base64Data = attachment.data.includes('base64,')
-      ? attachment.data.split('base64,')[1]
-      : attachment.data;
+    const base64Data = data.includes('base64,')
+      ? data.split('base64,')[1]
+      : data;
 
     const safeFileName = (attachment.name || (attachment.type === 'pdf' ? 'bill.pdf' : 'bill.jpg')).replace(
       /[^a-zA-Z0-9._-]/g,

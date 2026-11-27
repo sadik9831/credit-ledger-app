@@ -18,7 +18,9 @@ import {
   pickBillFromLibrary,
   pickBillFromDocument,
   openOrShareBillAttachment,
+  previewBillPdf,
 } from '../utils/billAttachment';
+import { useResolvedAttachment } from '../utils/attachments';
 
 interface BillAttachmentPickerProps {
   attachment: BillAttachment | null;
@@ -28,12 +30,14 @@ interface BillAttachmentPickerProps {
 }
 
 export function BillAttachmentPicker({
-  attachment,
+  attachment: rawAttachment,
   onAttachmentChange,
   colors,
   isDark,
 }: BillAttachmentPickerProps) {
   const [loading, setLoading] = useState(false);
+  // A saved bill only carries a reference; download the file to show its thumbnail
+  const { attachment, loading: downloading } = useResolvedAttachment(rawAttachment);
   const [fullscreenVisible, setFullscreenVisible] = useState(false);
 
   const handleCamera = async () => {
@@ -86,10 +90,12 @@ export function BillAttachmentPicker({
         )}
       </View>
 
-      {loading ? (
+      {loading || downloading ? (
         <View style={styles.loadingBox}>
           <ActivityIndicator size="small" color={colors.primary} />
-          <Text style={[styles.loadingText, { color: colors.textSecondary }]}>Processing bill file...</Text>
+          <Text style={[styles.loadingText, { color: colors.textSecondary }]}>
+            {downloading ? 'Loading saved bill...' : 'Processing bill file...'}
+          </Text>
         </View>
       ) : attachment ? (
         <View style={[styles.attachedCard, { borderColor: colors.border, backgroundColor: colors.surface }]}>
@@ -131,9 +137,9 @@ export function BillAttachmentPicker({
                 </Text>
                 <TouchableOpacity
                   style={[styles.smallActionBtn, { backgroundColor: colors.primary }]}
-                  onPress={() => openOrShareBillAttachment(attachment)}
+                  onPress={() => previewBillPdf(attachment)}
                 >
-                  <Text style={styles.smallActionBtnText}>👁️ Open / Verify PDF</Text>
+                  <Text style={styles.smallActionBtnText}>👁️ View / Verify PDF</Text>
                 </TouchableOpacity>
               </View>
             </View>
@@ -191,11 +197,29 @@ interface BillAttachmentViewerProps {
   isDark: boolean;
 }
 
-export function BillAttachmentViewer({ attachment, colors, isDark }: BillAttachmentViewerProps) {
+export function BillAttachmentViewer({ attachment: rawAttachment, colors, isDark }: BillAttachmentViewerProps) {
   const [fullscreenVisible, setFullscreenVisible] = useState(false);
+  // Bills are stored separately from transactions; download this one only now that it's opened
+  const { attachment, loading, failed } = useResolvedAttachment(rawAttachment);
 
-  if (!attachment || !attachment.data) {
+  if (!attachment) {
     return null;
+  }
+
+  if (loading || failed || !attachment.data) {
+    return (
+      <View style={[styles.viewerContainer, { backgroundColor: isDark ? '#1E293B' : '#F1F5F9', borderColor: colors.border }]}>
+        <View style={styles.viewerHeader}>
+          <Text style={[styles.viewerTitle, { color: colors.primary }]}>📎 ATTACHED BILL / VERIFICATION PROOF</Text>
+        </View>
+        <View style={styles.loadingBox}>
+          {loading ? <ActivityIndicator size="small" color={colors.primary} /> : null}
+          <Text style={[styles.loadingText, { color: colors.textSecondary }]}>
+            {loading ? 'Loading bill...' : 'Could not load this bill. Check your internet and reopen.'}
+          </Text>
+        </View>
+      </View>
+    );
   }
 
   return (
@@ -261,7 +285,7 @@ export function BillAttachmentViewer({ attachment, colors, isDark }: BillAttachm
           <View style={styles.viewerActionsRow}>
             <TouchableOpacity
               style={[styles.viewerBtn, { backgroundColor: colors.primary, flex: 1.2 }]}
-              onPress={() => openOrShareBillAttachment(attachment)}
+              onPress={() => previewBillPdf(attachment)}
             >
               <Text style={styles.viewerBtnText}>👁️ View & Verify PDF</Text>
             </TouchableOpacity>

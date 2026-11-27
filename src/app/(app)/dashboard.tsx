@@ -21,7 +21,6 @@ import {
   doc,
   updateDoc,
   deleteDoc,
-  increment,
 } from 'firebase/firestore';
 import { AuthContext } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
@@ -29,7 +28,6 @@ import { useBusiness } from '../../context/BusinessContext';
 import { useRouter } from 'expo-router';
 import { InvoiceGeneratorModal } from '../../components/InvoiceGeneratorModal';
 import { formatDate } from '../../utils/dateFilters';
-import { checkAndAutoSyncBalances } from '../../utils/balanceSync';
 
 interface Stats {
   totalCustomers: number;
@@ -113,8 +111,6 @@ export default function DashboardScreen() {
         totalCustomerBalance,
       }));
 
-      // Background check for legacy records that need balance calculation
-      checkAndAutoSyncBalances(user.uid, list);
     });
 
     // Fetch vendors with pre-aggregated balances
@@ -125,12 +121,10 @@ export default function DashboardScreen() {
 
     const unsubscribeVendors = onSnapshot(vendorQuery, (snapshot) => {
       let totalVendorBalance = 0;
-      const vendorList: { currentBalance?: number }[] = [];
       snapshot.forEach((docSnap) => {
         const d = docSnap.data();
         const bal = typeof d.currentBalance === 'number' ? d.currentBalance : 0;
         totalVendorBalance += bal;
-        vendorList.push({ currentBalance: d.currentBalance });
       });
       setStats((prev) => ({
         ...prev,
@@ -138,7 +132,6 @@ export default function DashboardScreen() {
         totalVendorBalance,
       }));
 
-      checkAndAutoSyncBalances(user.uid, [], vendorList);
     });
 
     // Fetch quick payments
@@ -237,19 +230,7 @@ export default function DashboardScreen() {
           }
         }
 
-        if (editingPaymentItem.customerId) {
-          const oldAmt = editingPaymentItem.amount;
-          const diff = oldAmt - parsedAmount;
-          if (diff !== 0) {
-            try {
-              await updateDoc(doc(db, 'customers', editingPaymentItem.customerId), {
-                currentBalance: increment(diff),
-              });
-            } catch (e) {
-              console.log('Error updating customer currentBalance on edit:', e);
-            }
-          }
-        }
+        // Customer balance is recalculated exactly by the background ledger sync
         Alert.alert('Success', 'Quick payment updated successfully!');
       } else {
         const now = new Date();
@@ -269,14 +250,7 @@ export default function DashboardScreen() {
             source: 'dashboard_quick_payment',
           });
           createdTransactionId = transDoc.id;
-
-          try {
-            await updateDoc(doc(db, 'customers', matchedCustomer.id), {
-              currentBalance: increment(-parsedAmount),
-            });
-          } catch (e) {
-            console.log('Error updating customer currentBalance on quick payment:', e);
-          }
+          // Customer balance is recalculated exactly by the background ledger sync
         }
 
         await addDoc(collection(db, 'quick_payments'), {
@@ -326,15 +300,6 @@ export default function DashboardScreen() {
                   await deleteDoc(doc(db, 'transactions', payment.transactionId));
                 } catch (e) {
                   console.log('Linked transaction not found or already deleted:', e);
-                }
-              }
-              if (payment.customerId) {
-                try {
-                  await updateDoc(doc(db, 'customers', payment.customerId), {
-                    currentBalance: increment(payment.amount),
-                  });
-                } catch (e) {
-                  console.log('Error updating customer currentBalance on delete:', e);
                 }
               }
               if (editingPaymentItem?.id === payment.id) {

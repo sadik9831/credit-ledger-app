@@ -316,6 +316,89 @@ export interface LedgerUpdate {
   data: Record<string, any>;
 }
 
+/** Party (customer/vendor) collection for a ledger kind. */
+export const partyCollection = (kind: LedgerKind) =>
+  kind.partyKey === 'customerId' ? 'customers' : 'vendors';
+
+export interface PartyDoc {
+  id: string;
+  currentBalance?: number;
+  txnCount?: number;
+  lastTransactionAt?: any;
+}
+
+/**
+ * Pre-computed summary stored on each customer/vendor record so lists and the dashboard
+ * don't need to download every transaction:
+ *   currentBalance    = credits/bills − payments (positive = they owe you / you owe vendor)
+ *   txnCount          = number of transactions
+ *   lastTransactionAt = date of the most recent transaction (null if none)
+ * Returns only the parties whose stored summary differs.
+ */
+export function planPartySummaries(
+  all: LedgerTransaction[],
+  parties: PartyDoc[],
+  kind: LedgerKind = CUSTOMER_LEDGER
+): LedgerUpdate[] {
+  const totals: Record<string, { balance: number; count: number; last: number }> = {};
+  all.forEach(t => {
+    const pid = t[kind.partyKey] as string | undefined;
+    if (!pid) return;
+    const s = (totals[pid] = totals[pid] || { balance: 0, count: 0, last: 0 });
+    const amt = Number(t.amount) || 0;
+    if (t.type === kind.creditType) s.balance += amt;
+    else if (t.type === 'payment') s.balance -= amt;
+    s.count += 1;
+    s.last = Math.max(s.last, getTransactionTimestamp(t));
+  });
+
+  const updates: LedgerUpdate[] = [];
+  parties.forEach(p => {
+    const s = totals[p.id] || { balance: 0, count: 0, last: 0 };
+    const balance = round2(s.balance);
+    const lastMs = s.last || 0;
+    const data: Record<string, any> = {};
+    if (typeof p.currentBalance !== 'number' || round2(p.currentBalance) !== balance) data.currentBalance = balance;
+    if (p.txnCount !== s.count) data.txnCount = s.count;
+    const storedLast = p.lastTransactionAt ? toMillis(p.lastTransactionAt) : 0;
+    if (storedLast !== lastMs) data.lastTransactionAt = lastMs ? new Date(lastMs) : null;
+    if (Object.keys(data).length > 0) updates.push({ id: p.id, data });
+  });
+  return updates;
+}
+
+/**
+ * Transactions that still carry bill file data inline (current `billAttachment.data` or the
+ * older `invoicePhoto` field) and should be moved to the `attachments` collection.
+ */
+export function findInlineAttachments(all: LedgerTransaction[]) {
+  const result: {
+    id: string;
+    bill: { type: 'image' | 'pdf'; name: string; mimeType: string; size?: number; data: string };
+  }[] = [];
+  all.forEach((t: any) => {
+    const b = t.billAttachment;
+    if (b && typeof b.data === 'string' && b.data.length > 0 && !b.attachmentId) {
+      result.push({
+        id: t.id,
+        bill: {
+          type: b.type === 'pdf' ? 'pdf' : 'image',
+          name: b.name || (b.type === 'pdf' ? 'Bill_Document.pdf' : 'Bill_Photo.jpg'),
+          mimeType: b.mimeType || (b.type === 'pdf' ? 'application/pdf' : 'image/jpeg'),
+          ...(typeof b.size === 'number' ? { size: b.size } : {}),
+          data: b.data,
+        },
+      });
+    } else if (!b && typeof t.invoicePhoto === 'string' && t.invoicePhoto.length > 0) {
+      result.push({
+        id: t.id,
+        bill: { type: 'image', name: 'Bill_Photo.jpg', mimeType: 'image/jpeg', data: t.invoicePhoto },
+      });
+    }
+  });
+  return result;
+}
+
 /**
  * Given ALL of a user's transactions of one ledger kind, returns the minimal set of field
  * updates needed to make numbers, splits and descriptions correct.

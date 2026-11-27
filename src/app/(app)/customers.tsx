@@ -25,6 +25,7 @@ import {
   doc,
   updateDoc,
   getDocs,
+  setDoc,
   writeBatch,
   deleteField,
 } from 'firebase/firestore';
@@ -53,7 +54,8 @@ import {
 } from '../../utils/ledgerSync';
 import { toTitleCase } from '../../utils/textFormatting';
 import { InvoiceGeneratorModal } from '../../components/InvoiceGeneratorModal';
-import { BillAttachment, sanitizeBillAttachment } from '../../utils/billAttachment';
+import { BillAttachment } from '../../utils/billAttachment';
+import { saveTransactionAttachment, deleteAttachment } from '../../utils/attachments';
 import {
   BillAttachmentPicker,
   BillAttachmentViewer,
@@ -66,6 +68,9 @@ interface Customer {
   place?: string;
   createdAt?: any;
   isFavorite?: boolean;
+  // Summary kept up to date by the background ledger sync (no need to load every transaction)
+  currentBalance?: number;
+  txnCount?: number;
   lastTransactionAt?: any;
 }
 
@@ -122,7 +127,6 @@ export default function CustomersScreen() {
   const { profile } = useBusiness();
 
   const [customers, setCustomers] = useState<Customer[]>([]);
-  const [customerBalances, setCustomerBalances] = useState<Record<string, number>>({});
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
@@ -205,32 +209,8 @@ export default function CustomersScreen() {
     return unsubscribe;
   }, [user]);
 
-  // Listen to all customer transactions to compute list-level balances
-  // Progressive loading: Initially load just the latest transaction per customer
-  // Then load full transaction history in background
-  useEffect(() => {
-    if (!user) return;
-
-    const q = query(
-      collection(db, 'transactions'),
-      where('userId', '==', user.uid)
-    );
-
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      const balances: Record<string, number> = {};
-      snapshot.forEach((docSnap) => {
-        const d = docSnap.data();
-        const cId = d.customerId;
-        if (!cId) return;
-        if (!balances[cId]) balances[cId] = 0;
-        if (d.type === 'credit') balances[cId] += d.amount || 0;
-        else if (d.type === 'payment') balances[cId] -= d.amount || 0;
-      });
-      setCustomerBalances(balances);
-    });
-
-    return unsubscribe;
-  }, [user]);
+  // Customer balances come from each customer record (currentBalance), kept exact by the
+  // background ledger sync — so the list no longer downloads every transaction.
 
   // Listen to selected customer's transactions.
   // Depend only on the customer's id so toggling favorite / editing details doesn't re-subscribe.
@@ -388,8 +368,6 @@ export default function CustomersScreen() {
         txDate = parsedDate;
       }
 
-      const sanitizedBill = sanitizeBillAttachment(attachedBill);
-
       const isPayment = transactionData.type === 'payment';
       const userDescription = transactionData.description.trim();
       const original = editingTransactionId
@@ -435,13 +413,25 @@ export default function CustomersScreen() {
         type: transactionData.type,
         amount: amt,
         description,
-        billAttachment: sanitizedBill || null,
         date: txDate,
       };
 
+      // Bill photo/PDF is stored separately (attachments collection); the transaction keeps a reference
+      const txRef = editingTransactionId
+        ? doc(db, 'transactions', editingTransactionId)
+        : doc(collection(db, 'transactions'));
+      const savedBill = await saveTransactionAttachment(
+        user?.uid ?? '',
+        attachedBill,
+        original?.billAttachment,
+        { collection: 'transactions', id: txRef.id }
+      );
+      payload.billAttachment = savedBill;
+
       if (editingTransactionId) {
-        await updateDoc(doc(db, 'transactions', editingTransactionId), {
+        await updateDoc(txRef, {
           ...payload,
+          invoicePhoto: deleteField(),
           invoiceNo: trimmedInvoiceNo ? trimmedInvoiceNo : deleteField(),
           appliedToCredits: split ? split.appliedToCredits : deleteField(),
           advanceAmount: split ? split.advanceAmount : deleteField(),
@@ -452,7 +442,7 @@ export default function CustomersScreen() {
         Alert.alert('Updated', 'Transaction updated successfully');
         setEditingTransactionId(null);
       } else {
-        await addDoc(collection(db, 'transactions'), {
+        await setDoc(txRef, {
           customerId: selectedCustomer.id,
           userId: user?.uid,
           createdAt: now,
@@ -479,7 +469,7 @@ export default function CustomersScreen() {
           }
           Alert.alert('Payment Recorded', `Settled against:\n${lines.join('\n')}`);
         } else {
-          Alert.alert('Success', sanitizedBill ? 'Transaction recorded with bill proof' : 'Transaction recorded');
+          Alert.alert('Success', savedBill ? 'Transaction recorded with bill proof' : 'Transaction recorded');
         }
       }
 
@@ -551,7 +541,9 @@ export default function CustomersScreen() {
   const deleteTransaction = (transactionId: string) => {
     const doDelete = async () => {
       try {
+        const txToDelete = transactions.find((t) => t.id === transactionId);
         await deleteDoc(doc(db, 'transactions', transactionId));
+        await deleteAttachment(txToDelete?.billAttachment?.attachmentId);
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : 'An error occurred';
         Alert.alert('Error', errorMessage);
@@ -605,7 +597,13 @@ export default function CustomersScreen() {
 
         // Delete transactions first, then the customer last, so a failure never
         // leaves orphaned ledger entries. Firestore batches are limited to 500 writes.
-        const refs = transSnapshot.docs.map((d) => d.ref);
+        const refs = [
+          ...transSnapshot.docs.map((d) => d.ref),
+          ...transSnapshot.docs
+            .map((d) => d.data().billAttachment?.attachmentId as string | undefined)
+            .filter((id): id is string => !!id)
+            .map((id) => doc(db, 'attachments', id)),
+        ];
         for (let i = 0; i < refs.length; i += 450) {
           const batch = writeBatch(db);
           refs.slice(i, i + 450).forEach((ref) => batch.delete(ref));
@@ -650,8 +648,8 @@ export default function CustomersScreen() {
   // Sort customers: Newly added first, then Favorites, then alphabetically
   const sortedCustomers = [...filteredCustomers].sort((a, b) => {
     // Priority 1: Newly added customers (in newlyAddedIds and 0 transactions) come first
-    const aIsNew = newlyAddedIds.includes(a.id) && (customerBalances[a.id] === undefined || customerBalances[a.id] === 0) ? 1 : 0;
-    const bIsNew = newlyAddedIds.includes(b.id) && (customerBalances[b.id] === undefined || customerBalances[b.id] === 0) ? 1 : 0;
+    const aIsNew = newlyAddedIds.includes(a.id) && !a.currentBalance ? 1 : 0;
+    const bIsNew = newlyAddedIds.includes(b.id) && !b.currentBalance ? 1 : 0;
     if (aIsNew !== bIsNew) return bIsNew - aIsNew;
 
     // Priority 2: Favorites at the top
@@ -1793,7 +1791,7 @@ export default function CustomersScreen() {
           data={sortedCustomers}
           keyExtractor={(item) => item.id}
           renderItem={({ item }) => {
-            const bal = customerBalances[item.id] || 0;
+            const bal = item.currentBalance || 0;
             return (
               <View style={styles.customerRow}>
                 <TouchableOpacity
@@ -1980,7 +1978,7 @@ export default function CustomersScreen() {
         onClose={() => setShowContactPicker(false)}
         userId={user?.uid}
         customers={customers}
-        customerIdsWithTransactions={new Set(Object.keys(customerBalances))}
+        customerIdsWithTransactions={new Set(customers.filter((c) => (c.txnCount || 0) > 0).map((c) => c.id))}
         onImported={(ids) => setNewlyAddedIds((prev) => [...ids, ...prev])}
       />
     </View>

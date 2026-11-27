@@ -56,6 +56,14 @@ service cloud.firestore {
       allow update: if ownsExisting() && ownsIncoming();
     }
 
+    // Bill photos / PDFs, stored separately from transactions so lists stay small.
+    // Loaded only when a transaction's details are opened.
+    match /attachments/{id} {
+      allow read, delete: if ownsExisting();
+      allow create: if ownsIncoming();
+      allow update: if ownsExisting() && ownsIncoming();
+    }
+
     // Business profile: one document per user, keyed by their uid
     match /user_profiles/{uid} {
       allow read, write: if signedIn() && request.auth.uid == uid;
