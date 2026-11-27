@@ -2,6 +2,7 @@ import React, { createContext, useContext, useState, useEffect } from 'react';
 import { db } from '../firebaseConfig';
 import { doc, setDoc, onSnapshot } from '../firebase/firestore';
 import { AuthContext } from './AuthContext';
+import { saveInBackground } from '../utils/offlineWrites';
 
 export interface BusinessProfile {
   businessName: string;
@@ -80,13 +81,9 @@ export function BusinessProvider({ children }: { children: React.ReactNode }) {
     setProfile(updated);
 
     if (user) {
-      try {
-        const docRef = doc(db, 'user_profiles', user.uid);
-        await setDoc(docRef, updated, { merge: true });
-      } catch (error) {
-        console.error('Error saving business profile to Firestore:', error);
-        throw error;
-      }
+      // Not awaited: offline the profile is stored on the phone at once and uploaded later
+      const docRef = doc(db, 'user_profiles', user.uid);
+      saveInBackground(setDoc(docRef, updated, { merge: true }), 'business profile');
     }
   };
 

@@ -572,7 +572,7 @@ export default function SettingsScreen() {
           disabled={checkingUpdate}
           activeOpacity={0.7}
         >
-          <View style={[styles.settingIcon, { backgroundColor: isDark ? '#1E3A5F' : '#EFF6FF' }]}>
+          <View style={[styles.settingIcon, { backgroundColor: colors.primarySoft }]}>
             <Text style={{ fontSize: 20 }}>🔄</Text>
           </View>
           <View style={styles.settingContent}>

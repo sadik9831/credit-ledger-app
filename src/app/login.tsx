@@ -16,6 +16,7 @@ import { signInWithEmailAndPassword, createUserWithEmailAndPassword, sendPasswor
 import { auth } from '../firebaseConfig';
 import { router } from 'expo-router';
 import { useTheme } from '../context/ThemeContext';
+import { Image } from 'expo-image';
 
 export default function LoginScreen() {
   const { colors } = useTheme();
@@ -85,7 +86,7 @@ export default function LoginScreen() {
         >
         {/* Header */}
         <View style={styles.header}>
-          <Text style={styles.logo}>💰</Text>
+          <Image source={require('../../assets/images/icon.png')} style={styles.logo} contentFit="cover" accessibilityLabel="Credit Ledger logo" />
           <Text style={[styles.title, { color: colors.primary }]}>Credit Ledger</Text>
           <Text style={[styles.subtitle, { color: colors.textSecondary }]}>
             Digital Udhar Khata for your business
@@ -221,8 +222,10 @@ const styles = StyleSheet.create({
     marginBottom: 20,
   },
   logo: {
-    fontSize: 46,
-    marginBottom: 8,
+    width: 84,
+    height: 84,
+    borderRadius: 22,
+    marginBottom: 12,
   },
   title: {
     fontSize: 32,

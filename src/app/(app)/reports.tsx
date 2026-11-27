@@ -25,6 +25,8 @@ import { AuthContext } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
 import { useBusiness } from '../../context/BusinessContext';
 import { exportReportsPDF, exportCSV, exportExcel } from '../../utils/pdfExport';
+import { CUSTOMER_LEDGER } from '../../utils/ledgerSync';
+import { saveInBackground, previewPartyBalance } from '../../utils/offlineWrites';
 import {
   DATE_FILTER_OPTIONS,
   DateRange,
@@ -40,6 +42,8 @@ import {
 interface TransactionReport {
   id: string;
   transactionId?: string;
+  /** Customer a quick payment belongs to */
+  customerId?: string;
   source: 'customer' | 'vendor' | 'quick_payment';
   name: string;
   type: string;
@@ -47,7 +51,7 @@ interface TransactionReport {
   description: string;
   date: any;
   invoiceNo?: string;
-  /** Ledger transaction number: TXN-0001 (customers) / VTX-0001 (vendors) */
+  /** Ledger transaction number: CTN-0001 (customers) / VTN-0001 (vendors) */
   txnNo?: string;
   billAttachment?: any;
   invoicePhoto?: string;
@@ -245,6 +249,7 @@ export default function ReportsScreen() {
     ...rawQuickPayments.map((t) => ({
       id: t.id,
       transactionId: t.transactionId,
+      customerId: t.customerId ?? undefined,
       source: 'quick_payment' as const,
       name: t.customerName || 'Quick Payment',
       type: 'payment',
@@ -334,7 +339,7 @@ export default function ReportsScreen() {
       'Ledger Source',
       'Type',
       'Amount (INR)',
-      'Txn No',
+      'CTN / VTN No',
       'Description / Memo',
       'Has Bill Attachment',
     ];
@@ -365,7 +370,7 @@ export default function ReportsScreen() {
       Alert.alert('Notice', 'No transactions to export for the selected filter.');
       return;
     }
-    const headers = ['#', 'Date', 'Entity Name', 'Invoice / Bill No', 'Source', 'Type', 'Amount (INR)', 'Txn No', 'Description'];
+    const headers = ['#', 'Date', 'Entity Name', 'Invoice / Bill No', 'Source', 'Type', 'Amount (INR)', 'CTN / VTN No', 'Description'];
     const rows = filteredTransactions.map((t, idx) => [
       idx + 1,
       formatDate(t.date),
@@ -403,23 +408,28 @@ export default function ReportsScreen() {
 
     setSavingEdit(true);
     try {
-      await updateDoc(doc(db, 'quick_payments', selectedQuickPayment.id), {
-        customerName: editPaymentName.trim(),
-        amount: parsed,
-        description: editPaymentDesc.trim() || 'Quick payment from dashboard',
-      });
+      // Not awaited: offline the change is stored on the phone at once and uploaded later
+      saveInBackground(
+        updateDoc(doc(db, 'quick_payments', selectedQuickPayment.id), {
+          customerName: editPaymentName.trim(),
+          amount: parsed,
+          description: editPaymentDesc.trim() || 'Quick payment from dashboard',
+        }),
+        'payment'
+      );
       if (selectedQuickPayment.transactionId) {
-        try {
-          await updateDoc(doc(db, 'transactions', selectedQuickPayment.transactionId), {
-            customerName: editPaymentName.trim(),
-            amount: parsed,
-            description: editPaymentDesc.trim() || 'Payment received (Quick Record)',
-            // Typed text is kept; blank lets the ledger sync write the payment split description
-            autoDescription: !editPaymentDesc.trim(),
-          });
-        } catch {
+        updateDoc(doc(db, 'transactions', selectedQuickPayment.transactionId), {
+          customerName: editPaymentName.trim(),
+          amount: parsed,
+          description: editPaymentDesc.trim() || 'Payment received (Quick Record)',
+          // Typed text is kept; blank lets the ledger sync write the payment split description
+          autoDescription: !editPaymentDesc.trim(),
+        }).catch(() => {
           // Ignore if linked transaction was not found
-        }
+        });
+        previewPartyBalance(CUSTOMER_LEDGER, { id: selectedQuickPayment.customerId }, {
+          balance: -(parsed - (Number(selectedQuickPayment.amount) || 0)),
+        });
       }
       setSelectedQuickPayment(null);
       Alert.alert('Success', 'Quick payment updated successfully');
@@ -440,15 +450,17 @@ export default function ReportsScreen() {
         {
           text: 'Delete',
           style: 'destructive',
-          onPress: async () => {
+          onPress: () => {
             try {
-              await deleteDoc(doc(db, 'quick_payments', selectedQuickPayment.id));
+              saveInBackground(deleteDoc(doc(db, 'quick_payments', selectedQuickPayment.id)), 'deletion');
               if (selectedQuickPayment.transactionId) {
-                try {
-                  await deleteDoc(doc(db, 'transactions', selectedQuickPayment.transactionId));
-                } catch {
+                deleteDoc(doc(db, 'transactions', selectedQuickPayment.transactionId)).catch(() => {
                   // Ignore if linked transaction already deleted
-                }
+                });
+                previewPartyBalance(CUSTOMER_LEDGER, { id: selectedQuickPayment.customerId }, {
+                  balance: Number(selectedQuickPayment.amount) || 0,
+                  count: -1,
+                });
               }
               setSelectedQuickPayment(null);
               Alert.alert('Deleted', 'Payment record has been removed.');
@@ -467,8 +479,8 @@ export default function ReportsScreen() {
     const currentYear = now.getFullYear();
     const startYear = now.getMonth() >= 3 ? currentYear : currentYear - 1;
     const endYear = startYear + 1;
-    setCustomStart(`${startYear}-04-01`);
-    setCustomEnd(`${endYear}-03-31`);
+    setCustomStart(`01/04/${startYear}`);
+    setCustomEnd(`31/03/${endYear}`);
   };
 
   return (
@@ -481,7 +493,7 @@ export default function ReportsScreen() {
               styles.searchInput,
               { backgroundColor: colors.card, borderColor: colors.border, color: colors.text },
             ]}
-            placeholder="🔍 Search by TXN/VTX no, name, memo, or amount..."
+            placeholder="🔍 Search by CTN/VTN no, name, memo, or amount..."
             value={searchQuery}
             onChangeText={setSearchQuery}
             placeholderTextColor="#999"
@@ -820,7 +832,7 @@ export default function ReportsScreen() {
                           {item.name}
                         </Text>
                         {item.invoiceNo ? (
-                          <View style={[styles.invoicePill, { backgroundColor: isDark ? '#1E3A5F' : '#DBEAFE' }]}>
+                          <View style={[styles.invoicePill, { backgroundColor: colors.primaryTint }]}>
                             <Text style={[styles.invoicePillText, { color: colors.primary }]}>🧾 {item.invoiceNo}</Text>
                           </View>
                         ) : null}
@@ -846,7 +858,7 @@ export default function ReportsScreen() {
                               item.source === 'quick_payment'
                                 ? isDark ? '#3B2E0A' : '#FEF3C7'
                                 : item.source === 'customer'
-                                ? isDark ? '#1E3A5F' : '#DBEAFE'
+                                ? colors.primaryTint
                                 : isDark ? '#3D2010' : '#FFEDD5',
                           },
                         ]}
@@ -926,7 +938,7 @@ export default function ReportsScreen() {
             </TouchableOpacity>
 
             <TouchableOpacity
-              style={[styles.exportOptionCard, { borderColor: colors.primary, backgroundColor: isDark ? '#1E3A5F20' : '#EFF6FF' }]}
+              style={[styles.exportOptionCard, { borderColor: colors.primary, backgroundColor: colors.primarySoft }]}
               onPress={handleExportPDF}
               activeOpacity={0.8}
             >

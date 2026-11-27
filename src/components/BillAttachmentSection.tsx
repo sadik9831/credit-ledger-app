@@ -75,7 +75,7 @@ export function BillAttachmentPicker({
   };
 
   return (
-    <View style={[styles.container, { borderColor: colors.border, backgroundColor: isDark ? '#1E293B' : '#F8FAFC' }]}>
+    <View style={[styles.container, { borderColor: colors.border, backgroundColor: colors.surfaceSecondary }]}>
       <View style={styles.headerRow}>
         <View style={{ flex: 1 }}>
           <Text style={[styles.title, { color: colors.text }]}>📎 Bill / Receipt Proof</Text>
@@ -208,7 +208,7 @@ export function BillAttachmentViewer({ attachment: rawAttachment, colors, isDark
 
   if (loading || failed || !attachment.data) {
     return (
-      <View style={[styles.viewerContainer, { backgroundColor: isDark ? '#1E293B' : '#F1F5F9', borderColor: colors.border }]}>
+      <View style={[styles.viewerContainer, { backgroundColor: colors.surfaceSecondary, borderColor: colors.border }]}>
         <View style={styles.viewerHeader}>
           <Text style={[styles.viewerTitle, { color: colors.primary }]}>📎 ATTACHED BILL / VERIFICATION PROOF</Text>
         </View>
@@ -223,7 +223,7 @@ export function BillAttachmentViewer({ attachment: rawAttachment, colors, isDark
   }
 
   return (
-    <View style={[styles.viewerContainer, { backgroundColor: isDark ? '#1E293B' : '#F1F5F9', borderColor: colors.border }]}>
+    <View style={[styles.viewerContainer, { backgroundColor: colors.surfaceSecondary, borderColor: colors.border }]}>
       <View style={styles.viewerHeader}>
         <Text style={[styles.viewerTitle, { color: colors.primary }]}>📎 ATTACHED BILL / VERIFICATION PROOF</Text>
         <Text style={[styles.viewerSize, { color: colors.textSecondary }]}>
@@ -607,7 +607,7 @@ const styles = StyleSheet.create({
   fullscreenShareBtn: {
     paddingVertical: 6,
     paddingHorizontal: 12,
-    backgroundColor: '#2563EB',
+    backgroundColor: '#0E5E5A',
     borderRadius: 6,
   },
   fullscreenShareText: {

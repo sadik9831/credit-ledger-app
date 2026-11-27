@@ -18,7 +18,6 @@ import {
   query,
   where,
   onSnapshot,
-  addDoc,
   deleteDoc,
   doc,
   updateDoc,
@@ -42,7 +41,9 @@ import {
   formatDateInputAsTyping,
 } from '../../utils/dateFilters';
 import { BillAttachment } from '../../utils/billAttachment';
-import { saveTransactionAttachment, deleteAttachment } from '../../utils/attachments';
+import { stageTransactionAttachment, deleteAttachment } from '../../utils/attachments';
+import { saveInBackground, balanceEffect, previewPartyBalance } from '../../utils/offlineWrites';
+import { useIsOffline } from '../../utils/network';
 import { toTitleCase } from '../../utils/textFormatting';
 import {
   computeLedger,
@@ -62,7 +63,10 @@ interface Vendor {
   name: string;
   phone?: string;
   createdAt?: any;
+  // Summary kept up to date by the background ledger sync
   currentBalance?: number;
+  txnCount?: number;
+  lastTransactionAt?: any;
 }
 
 interface TransactionLineItem {
@@ -91,8 +95,10 @@ interface Transaction {
   notes?: string;
   billAttachment?: BillAttachment | null;
   invoicePhoto?: string;
-  // Unique per-user vendor transaction number (VTX-0001), assigned by the ledger sync
+  // Unique per-user vendor transaction number (VTN-0001), assigned by the ledger sync
   txnNo?: string;
+  // Saved on this phone but not uploaded yet (offline, or upload in progress)
+  pending?: boolean;
   // Payment split: which purchase bills this payment settled (kept correct by the ledger sync)
   appliedToCredits?: CreditAllocation[];
   advanceAmount?: number;
@@ -103,6 +109,7 @@ interface Transaction {
 export default function VendorsScreen() {
   const { user } = useContext(AuthContext);
   const { colors, isDark } = useTheme();
+  const isOffline = useIsOffline();
   const { profile } = useBusiness();
 
   const [vendors, setVendors] = useState<Vendor[]>([]);
@@ -170,10 +177,11 @@ export default function VendorsScreen() {
       where('vendorId', '==', selectedVendorId)
     );
 
-    const unsubscribe = onSnapshot(q, (snapshot) => {
+    // includeMetadataChanges: also notified when an entry saved offline finishes uploading
+    const unsubscribe = onSnapshot(q, { includeMetadataChanges: true }, (snapshot) => {
       const list: Transaction[] = [];
       snapshot.forEach((docSnap) => {
-        list.push({ id: docSnap.id, ...docSnap.data() } as Transaction);
+        list.push({ id: docSnap.id, ...docSnap.data(), pending: docSnap.metadata.hasPendingWrites } as Transaction);
       });
       setTransactions(
         list.sort((a, b) => {
@@ -197,28 +205,32 @@ export default function VendorsScreen() {
   // What is still owed on every purchase bill, and each payment's split (same logic as the ledger sync)
   const vendorLedger = computeLedger(transactions, VENDOR_LEDGER);
 
-  const addVendor = async () => {
+  // Latest stored record of a vendor (for instant balance updates)
+  const vendorById = (id?: string): Vendor | null =>
+    vendors.find((v) => v.id === id) ?? (id ? ({ id } as Vendor) : null);
+
+  const addVendor = () => {
     if (!formData.name.trim()) {
       Alert.alert('Required', 'Please enter vendor name');
       return;
     }
 
-    try {
-      await addDoc(collection(db, 'vendors'), {
+    // Saved on the phone at once (offline too), uploaded when online
+    saveInBackground(
+      setDoc(doc(collection(db, 'vendors')), {
         userId: user?.uid,
         name: toTitleCase(formData.name),
         phone: formData.phone.trim(),
         currentBalance: 0,
+        txnCount: 0,
         createdAt: new Date(),
-      });
+      }),
+      'vendor'
+    );
 
-      setFormData({ name: '', phone: '' });
-      setShowAddModal(false);
-      Alert.alert('Success', 'Vendor added successfully');
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : 'An error occurred';
-      Alert.alert('Error', errorMessage);
-    }
+    setFormData({ name: '', phone: '' });
+    setShowAddModal(false);
+    Alert.alert('Success', 'Vendor added successfully');
   };
 
   const handleOpenEditVendor = (vendor: Vendor) => {
@@ -237,10 +249,13 @@ export default function VendorsScreen() {
     }
 
     try {
-      await updateDoc(doc(db, 'vendors', editVendorData.id), {
-        name: toTitleCase(editVendorData.name),
-        phone: editVendorData.phone.trim(),
-      });
+      saveInBackground(
+        updateDoc(doc(db, 'vendors', editVendorData.id), {
+          name: toTitleCase(editVendorData.name),
+          phone: editVendorData.phone.trim(),
+        }),
+        'vendor details'
+      );
 
       if (selectedVendor?.id === editVendorData.id) {
         setSelectedVendor((prev) =>
@@ -331,11 +346,15 @@ export default function VendorsScreen() {
         description,
       };
 
-      // Bill photo/PDF is stored separately (attachments collection); the transaction keeps a reference
+      // The transaction and its bill photo/PDF (stored separately in the attachments collection,
+      // the transaction keeps a reference) are saved together in one batch. Works offline: saved on
+      // the phone at once, uploaded automatically when the internet is back.
       const txRef = editingTransactionId
         ? doc(db, 'vendor_transactions', editingTransactionId)
         : doc(collection(db, 'vendor_transactions'));
-      const savedBill = await saveTransactionAttachment(
+      const batch = writeBatch(db);
+      const { bill: savedBill, replacedId } = stageTransactionAttachment(
+        batch,
         user?.uid ?? '',
         attachedBill,
         original?.billAttachment,
@@ -343,9 +362,8 @@ export default function VendorsScreen() {
       );
       payload.billAttachment = savedBill;
 
-      // Vendor balances are recalculated exactly by the background ledger sync
       if (editingTransactionId) {
-        await updateDoc(txRef, {
+        batch.update(txRef, {
           ...payload,
           invoicePhoto: deleteField(),
           invoiceNo: trimmedInvoiceNo ? trimmedInvoiceNo : deleteField(),
@@ -356,11 +374,8 @@ export default function VendorsScreen() {
           date: txDate,
           updatedAt: now,
         });
-
-        Alert.alert('Updated', 'Transaction updated successfully');
-        setEditingTransactionId(null);
       } else {
-        await setDoc(txRef, {
+        batch.set(txRef, {
           vendorId: selectedVendor.id,
           userId: user?.uid,
           date: txDate,
@@ -375,7 +390,23 @@ export default function VendorsScreen() {
               }
             : {}),
         });
+      }
+      saveInBackground(batch.commit(), 'transaction');
+      deleteAttachment(replacedId);
 
+      // Vendor list balance updates straight away (offline too); the ledger sync confirms it online
+      previewPartyBalance(VENDOR_LEDGER, vendorById(selectedVendor.id), {
+        balance:
+          balanceEffect(VENDOR_LEDGER, { type: transactionData.type, amount: amt }) -
+          balanceEffect(VENDOR_LEDGER, original),
+        count: original ? 0 : 1,
+        date: txDate,
+      });
+
+      if (editingTransactionId) {
+        Alert.alert('Updated', 'Transaction updated successfully');
+        setEditingTransactionId(null);
+      } else {
         // Show the split for payments: which bill (by transaction no) got how much
         if (split && split.appliedToCredits.length > 0) {
           const lines = split.appliedToCredits.map(
@@ -419,11 +450,11 @@ export default function VendorsScreen() {
       ...(debitTx.invoiceNo ? { invoiceNo: debitTx.invoiceNo } : {}),
     };
 
-    const doCreatePayment = async () => {
-      try {
-        const now = new Date();
-        const targetVendorId = selectedVendor?.id || debitTx.vendorId;
-        await addDoc(collection(db, 'vendor_transactions'), {
+    const doCreatePayment = () => {
+      const now = new Date();
+      const targetVendorId = selectedVendor?.id || debitTx.vendorId;
+      saveInBackground(
+        setDoc(doc(collection(db, 'vendor_transactions')), {
           vendorId: targetVendorId,
           userId: user?.uid,
           type: 'payment',
@@ -437,16 +468,20 @@ export default function VendorsScreen() {
           targetCreditId: debitTx.id,
           appliedToCredits: [allocation],
           advanceAmount: 0,
-        });
+        }),
+        'payment'
+      );
+      previewPartyBalance(VENDOR_LEDGER, vendorById(targetVendorId), {
+        balance: -remainingBal,
+        count: 1,
+        date: now,
+      });
 
-        setViewingTransaction(null);
-        Alert.alert(
-          'Payment Recorded! 🎉',
-          `Payment of ₹${remainingBal.toLocaleString('en-IN')} has been recorded and deducted from vendor payable balance.`
-        );
-      } catch (err: any) {
-        Alert.alert('Error', err.message || 'Could not record payment');
-      }
+      setViewingTransaction(null);
+      Alert.alert(
+        'Payment Recorded! 🎉',
+        `Payment of ₹${remainingBal.toLocaleString('en-IN')} has been recorded and deducted from vendor payable balance.`
+      );
     };
 
     Alert.alert(
@@ -460,14 +495,15 @@ export default function VendorsScreen() {
   };
 
   const deleteTransaction = (transactionId: string) => {
-    const doDelete = async () => {
-      try {
-        const txToDelete = transactions.find((t) => t.id === transactionId);
-        await deleteDoc(doc(db, 'vendor_transactions', transactionId));
-        await deleteAttachment(txToDelete?.billAttachment?.attachmentId);
-      } catch (error) {
-        const errorMessage = error instanceof Error ? error.message : 'An error occurred';
-        Alert.alert('Error', errorMessage);
+    const doDelete = () => {
+      const txToDelete = transactions.find((t) => t.id === transactionId);
+      saveInBackground(deleteDoc(doc(db, 'vendor_transactions', transactionId)), 'deletion');
+      deleteAttachment(txToDelete?.billAttachment?.attachmentId);
+      if (txToDelete) {
+        previewPartyBalance(VENDOR_LEDGER, vendorById(txToDelete.vendorId), {
+          balance: -balanceEffect(VENDOR_LEDGER, txToDelete),
+          count: -1,
+        });
       }
     };
 
@@ -516,21 +552,20 @@ export default function VendorsScreen() {
         );
         const transSnapshot = await getDocs(transQuery);
 
-        // Delete transactions first (awaited, in batches of ≤450), then the vendor last,
-        // so a failure never leaves orphaned ledger entries
-        const refs = [
-          ...transSnapshot.docs.map((d) => d.ref),
-          ...transSnapshot.docs
-            .map((d) => d.data().billAttachment?.attachmentId as string | undefined)
-            .filter((id): id is string => !!id)
-            .map((id) => doc(db, 'attachments', id)),
-        ];
+        // Delete transactions first (in batches of ≤450), then the vendor last, so a failure
+        // never leaves orphaned ledger entries. Writes are not awaited: offline they are saved
+        // on the phone and uploaded later.
+        const refs = transSnapshot.docs.map((d) => d.ref);
+        const commits: Promise<unknown>[] = [];
         for (let i = 0; i < refs.length; i += 450) {
           const batch = writeBatch(db);
           refs.slice(i, i + 450).forEach((ref) => batch.delete(ref));
-          await batch.commit();
+          commits.push(batch.commit());
         }
-        await deleteDoc(doc(db, 'vendors', vendorId));
+        commits.push(deleteDoc(doc(db, 'vendors', vendorId)));
+        saveInBackground(Promise.all(commits), 'deletion');
+        // Bill files are removed separately (a missing file must not block the deletion)
+        transSnapshot.docs.forEach((d) => deleteAttachment(d.data().billAttachment?.attachmentId));
 
         if (selectedVendor?.id === vendorId) {
           setSelectedVendor(null);
@@ -770,14 +805,19 @@ export default function VendorsScreen() {
                   >
                     <View style={styles.transactionInfo}>
                       {item.txnNo ? (
-                        <Text style={[styles.txnNoText, { color: colors.primary }]}>#{item.txnNo}</Text>
+                        <Text style={[styles.txnNoText, { color: colors.primary }]}>{item.txnNo}</Text>
+                      ) : null}
+                      {item.pending ? (
+                        <Text style={[styles.pendingText, { color: colors.accent }]}>
+                          {isOffline ? '⏳ Saved on phone · uploads when online' : '⏳ Uploading…'}
+                        </Text>
                       ) : null}
                       <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginBottom: 2 }}>
                         <Text style={[styles.transactionDesc, { color: colors.text }]}>
                           {item.description}
                         </Text>
                         {item.invoiceNo ? (
-                          <View style={[styles.invoicePill, { backgroundColor: isDark ? '#1E3A5F' : '#DBEAFE' }]}>
+                          <View style={[styles.invoicePill, { backgroundColor: colors.primaryTint }]}>
                             <Text style={[styles.invoicePillText, { color: colors.primary }]}>🧾 {item.invoiceNo}</Text>
                           </View>
                         ) : null}
@@ -879,7 +919,7 @@ export default function VendorsScreen() {
                         style={[
                           styles.invoiceBannerBox,
                           {
-                            backgroundColor: isDark ? '#1E3A5F' : '#EFF6FF',
+                            backgroundColor: colors.primarySoft,
                             borderColor: colors.primary,
                           },
                         ]}
@@ -904,7 +944,7 @@ export default function VendorsScreen() {
                     <View style={styles.detailRow}>
                       <Text style={[styles.detailKey, { color: colors.textSecondary }]}>Transaction No:</Text>
                       <Text style={[styles.detailValue, { color: colors.primary, fontWeight: '800' }]}>
-                        {viewingTransaction.txnNo ? `#${viewingTransaction.txnNo}` : 'Assigning…'}
+                        {viewingTransaction.txnNo || (isOffline ? 'Given once online' : 'Assigning…')}
                       </Text>
                     </View>
 
@@ -955,7 +995,7 @@ export default function VendorsScreen() {
                             🔗 Payment Split
                           </Text>
                           <View style={[styles.itemTableHeader, { borderBottomColor: colors.border }]}>
-                            <Text style={[styles.itemColHeader, { flex: 1.6, color: colors.textSecondary }]}>BILL TXN</Text>
+                            <Text style={[styles.itemColHeader, { flex: 1.6, color: colors.textSecondary }]}>BILL VTN</Text>
                             <Text style={[styles.itemColHeader, { flex: 1.1, textAlign: 'right', color: colors.textSecondary }]}>PAID</Text>
                             <Text style={[styles.itemColHeader, { flex: 1.3, textAlign: 'right', color: colors.textSecondary }]}>STATUS</Text>
                           </View>
@@ -966,7 +1006,7 @@ export default function VendorsScreen() {
                               <View key={a.creditId} style={[styles.itemTableRow, { borderBottomColor: colors.border }]}>
                                 <View style={{ flex: 1.6, paddingRight: 6 }}>
                                   <Text style={[styles.itemNameText, { color: colors.primary, fontWeight: '700' }]}>
-                                    {billNo ? `#${billNo}` : 'Bill'}
+                                    {billNo || 'Bill'}
                                   </Text>
                                   <Text style={{ fontSize: 11, color: colors.textSecondary }} numberOfLines={1}>
                                     {(bill ? formatDate(bill.date) : '') + ` • of ₹${a.creditAmount.toLocaleString('en-IN')}`}
@@ -1027,7 +1067,7 @@ export default function VendorsScreen() {
                             💸 Payments Made Against This Bill
                           </Text>
                           <View style={[styles.itemTableHeader, { borderBottomColor: colors.border }]}>
-                            <Text style={[styles.itemColHeader, { flex: 1.6, color: colors.textSecondary }]}>PAYMENT TXN</Text>
+                            <Text style={[styles.itemColHeader, { flex: 1.6, color: colors.textSecondary }]}>PAYMENT VTN</Text>
                             <Text style={[styles.itemColHeader, { flex: 1.1, textAlign: 'right', color: colors.textSecondary }]}>PAID</Text>
                             <Text style={[styles.itemColHeader, { flex: 1.3, textAlign: 'right', color: colors.textSecondary }]}>BALANCE</Text>
                           </View>
@@ -1035,7 +1075,7 @@ export default function VendorsScreen() {
                             <View key={payment.id} style={[styles.itemTableRow, { borderBottomColor: colors.border }]}>
                               <View style={{ flex: 1.6, paddingRight: 6 }}>
                                 <Text style={[styles.itemNameText, { color: colors.primary, fontWeight: '700' }]}>
-                                  {payment.txnNo ? `#${payment.txnNo}` : 'Payment'}
+                                  {payment.txnNo || 'Payment'}
                                 </Text>
                                 <Text style={{ fontSize: 11, color: colors.textSecondary }}>{formatDate(payment.date)}</Text>
                               </View>
@@ -1087,7 +1127,7 @@ export default function VendorsScreen() {
                                 styles.itemTableRow,
                                 {
                                   borderBottomColor: colors.border,
-                                  backgroundColor: idx % 2 === 0 ? 'transparent' : isDark ? '#1E293B' : '#F8FAFC',
+                                  backgroundColor: idx % 2 === 0 ? 'transparent' : colors.surfaceSecondary,
                                 },
                               ]}
                             >
@@ -1149,9 +1189,9 @@ export default function VendorsScreen() {
 
                     {/* Notes if recorded */}
                     {viewingTransaction.notes ? (
-                      <View style={[styles.notesBox, { backgroundColor: isDark ? '#1E293B' : '#FEF9C3', borderColor: isDark ? '#334155' : '#FDE047' }]}>
-                        <Text style={[styles.notesTitle, { color: isDark ? '#F8FAFC' : '#854D0E' }]}>📝 Notes:</Text>
-                        <Text style={[styles.notesText, { color: isDark ? '#CBD5E1' : '#713F12' }]}>
+                      <View style={[styles.notesBox, { backgroundColor: isDark ? colors.surfaceSecondary : '#FEF9C3', borderColor: isDark ? colors.border : '#FDE047' }]}>
+                        <Text style={[styles.notesTitle, { color: isDark ? colors.text : '#854D0E' }]}>📝 Notes:</Text>
+                        <Text style={[styles.notesText, { color: isDark ? colors.textSecondary : '#713F12' }]}>
                           {viewingTransaction.notes}
                         </Text>
                       </View>
@@ -1771,7 +1811,7 @@ const styles = StyleSheet.create({
   },
   headerSubtitle: {
     fontSize: 12,
-    color: '#E0E7FF',
+    color: 'rgba(255, 255, 255, 0.85)',
   },
   balanceCard: {
     margin: 16,
@@ -1885,6 +1925,11 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '800',
     letterSpacing: 0.3,
+    marginBottom: 2,
+  },
+  pendingText: {
+    fontSize: 11,
+    fontWeight: '700',
     marginBottom: 2,
   },
   transactionDesc: {

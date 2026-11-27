@@ -7,7 +7,7 @@
  * the file itself is downloaded only when a transaction's details are opened.
  */
 import { useEffect, useState } from 'react';
-import { collection, deleteDoc, doc, getDoc, setDoc } from '../firebase/firestore';
+import { collection, deleteDoc, doc, getDoc, type WriteBatch } from '../firebase/firestore';
 import { db } from '../firebaseConfig';
 import { sanitizeBillAttachment, type BillAttachment } from './billAttachment';
 
@@ -47,55 +47,56 @@ export function attachmentDocData(
 const dataCache = new Map<string, string>();
 
 /**
- * Saves the attachment chosen for a transaction and returns the reference to store on it.
- *  - nothing chosen          → deletes the previous file (if any) and returns null
- *  - unchanged existing file → returns its reference as-is
- *  - newly picked file       → uploads it, deletes the previous file, returns the new reference
+ * Adds the attachment chosen for a transaction to the transaction's write batch, so the file and
+ * the transaction are saved together (offline too) and returns:
+ *   bill        — the reference to store on the transaction (null = no attachment)
+ *   replacedId  — a previous file that is no longer used; pass it to `deleteAttachment` after
+ *                 starting the batch commit
+ *
+ *  - nothing chosen          → no attachment; the previous file (if any) is replaced
+ *  - unchanged existing file → its reference as-is
+ *  - newly picked file       → stored in the batch; the previous file (if any) is replaced
  */
-export async function saveTransactionAttachment(
+export function stageTransactionAttachment(
+  batch: WriteBatch,
   userId: string,
   chosen: BillAttachment | null,
   previous: BillAttachment | null | undefined,
   parent: { collection: string; id?: string }
-): Promise<BillAttachment | null> {
+): { bill: BillAttachment | null; replacedId?: string } {
   const prevId = previous?.attachmentId;
 
-  if (!chosen) {
-    if (prevId) await deleteAttachment(prevId);
-    return null;
-  }
+  if (!chosen) return { bill: null, replacedId: prevId };
 
   // Existing stored file, not replaced
   if (chosen.attachmentId && !chosen.data) {
-    return toAttachmentRef(chosen, chosen.attachmentId);
+    return { bill: toAttachmentRef(chosen, chosen.attachmentId) };
   }
   if (chosen.attachmentId && chosen.attachmentId === prevId) {
-    return toAttachmentRef(chosen, chosen.attachmentId);
+    return { bill: toAttachmentRef(chosen, chosen.attachmentId) };
   }
 
   const clean = sanitizeBillAttachment(chosen);
-  if (!clean || !clean.data) {
-    if (prevId) await deleteAttachment(prevId);
-    return null;
-  }
+  if (!clean || !clean.data) return { bill: null, replacedId: prevId };
 
   const ref = doc(collection(db, ATTACHMENTS));
-  await setDoc(ref, attachmentDocData(clean as BillAttachment & { data: string }, userId, parent));
+  batch.set(ref, attachmentDocData(clean as BillAttachment & { data: string }, userId, parent));
   dataCache.set(ref.id, clean.data);
 
-  if (prevId && prevId !== ref.id) await deleteAttachment(prevId);
-  return toAttachmentRef(clean, ref.id);
+  return { bill: toAttachmentRef(clean, ref.id), replacedId: prevId && prevId !== ref.id ? prevId : undefined };
 }
 
-/** Deletes a stored file; never throws (a missing file is not an error). */
-export async function deleteAttachment(attachmentId?: string) {
+/**
+ * Deletes a stored file in the background (offline too); never throws and never blocks.
+ * Kept out of transaction batches on purpose: deleting a file that is already gone is rejected
+ * by the security rules, and that must not stop the transaction itself from saving.
+ */
+export function deleteAttachment(attachmentId?: string): void {
   if (!attachmentId) return;
   dataCache.delete(attachmentId);
-  try {
-    await deleteDoc(doc(db, ATTACHMENTS, attachmentId));
-  } catch (error) {
-    console.warn('Could not delete attachment', attachmentId, error);
-  }
+  deleteDoc(doc(db, ATTACHMENTS, attachmentId)).catch((error) =>
+    console.warn('Could not delete attachment', attachmentId, error)
+  );
 }
 
 /** Downloads a stored file's data URL (cached for the session). */

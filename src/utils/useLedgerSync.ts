@@ -145,7 +145,7 @@ function watchLedger(userId: string, kind: LedgerKind): () => void {
 }
 
 /**
- * Background ledger sync for the signed-in user: keeps transaction numbers (TXN-/VTX-),
+ * Background ledger sync for the signed-in user: keeps transaction numbers (CTN-/VTN-),
  * payment splits, auto-descriptions, stored balances and bill storage correct for all
  * customers and vendors.
  */

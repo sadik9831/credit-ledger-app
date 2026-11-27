@@ -79,7 +79,7 @@ export async function exportCustomerStatementPDF(
         const formattedDate = formatDate(t.date);
         return `
           <tr>
-            <td style="padding: 10px; border-bottom: 1px solid #E2E8F0; text-align: center; font-size: 11px; font-weight: bold; color: #1D4ED8;">${t.txnNo || idx + 1}</td>
+            <td style="padding: 10px; border-bottom: 1px solid #E2E8F0; text-align: center; font-size: 11px; font-weight: bold; color: #0B4F4B;">${t.txnNo || idx + 1}</td>
             <td style="padding: 10px; border-bottom: 1px solid #E2E8F0;">${formattedDate}</td>
             <td style="padding: 10px; border-bottom: 1px solid #E2E8F0;">${t.description || '—'}</td>
             <td style="padding: 10px; border-bottom: 1px solid #E2E8F0; text-transform: capitalize;">
@@ -116,13 +116,13 @@ export async function exportCustomerStatementPDF(
             .header-table {
               width: 100%;
               margin-bottom: 24px;
-              border-bottom: 2px solid #1E40AF;
+              border-bottom: 2px solid #0E5E5A;
               padding-bottom: 16px;
             }
             .biz-name {
               font-size: 24px;
               font-weight: 800;
-              color: #1E40AF;
+              color: #0E5E5A;
               margin: 0;
             }
             .biz-sub {
@@ -186,7 +186,7 @@ export async function exportCustomerStatementPDF(
               font-size: 13px;
             }
             .table th {
-              background-color: #1E40AF;
+              background-color: #0E5E5A;
               color: #ffffff;
               padding: 10px;
               text-align: left;
@@ -254,9 +254,9 @@ export async function exportCustomerStatementPDF(
                 ₹${totalPayment.toLocaleString('en-IN')}
               </div>
             </div>
-            <div class="summary-pill" style="background-color: #EFF6FF;">
-              <div style="font-size: 11px; color: #1E40AF; font-weight: 600;">Total Transactions</div>
-              <div style="font-size: 18px; color: #1E40AF; font-weight: bold; margin-top: 2px;">
+            <div class="summary-pill" style="background-color: #E3F1EF;">
+              <div style="font-size: 11px; color: #0E5E5A; font-weight: 600;">Total Transactions</div>
+              <div style="font-size: 18px; color: #0E5E5A; font-weight: bold; margin-top: 2px;">
                 ${transactions.length}
               </div>
             </div>
@@ -265,7 +265,7 @@ export async function exportCustomerStatementPDF(
           <table class="table">
             <thead>
               <tr>
-                <th style="width: 80px; text-align: center;">Txn No</th>
+                <th style="width: 80px; text-align: center;">CTN No</th>
                 <th style="width: 100px;">Date</th>
                 <th>Description</th>
                 <th style="width: 140px;">Type</th>
@@ -322,7 +322,7 @@ export async function exportVendorStatementPDF(
         const formattedDate = formatDate(t.date);
         return `
           <tr>
-            <td style="padding: 10px; border-bottom: 1px solid #E2E8F0; text-align: center; font-size: 11px; font-weight: bold; color: #1D4ED8;">${t.txnNo || idx + 1}</td>
+            <td style="padding: 10px; border-bottom: 1px solid #E2E8F0; text-align: center; font-size: 11px; font-weight: bold; color: #0B4F4B;">${t.txnNo || idx + 1}</td>
             <td style="padding: 10px; border-bottom: 1px solid #E2E8F0;">${formattedDate}</td>
             <td style="padding: 10px; border-bottom: 1px solid #E2E8F0;">${t.description || '—'}</td>
             <td style="padding: 10px; border-bottom: 1px solid #E2E8F0; text-transform: capitalize;">
@@ -365,7 +365,7 @@ export async function exportVendorStatementPDF(
             .biz-name {
               font-size: 24px;
               font-weight: 800;
-              color: #1E40AF;
+              color: #0E5E5A;
               margin: 0;
             }
             .biz-sub {
@@ -495,9 +495,9 @@ export async function exportVendorStatementPDF(
                 ₹${totalPayment.toLocaleString('en-IN')}
               </div>
             </div>
-            <div class="summary-pill" style="background-color: #EFF6FF;">
-              <div style="font-size: 11px; color: #1E40AF; font-weight: 600;">Total Transactions</div>
-              <div style="font-size: 18px; color: #1E40AF; font-weight: bold; margin-top: 2px;">
+            <div class="summary-pill" style="background-color: #E3F1EF;">
+              <div style="font-size: 11px; color: #0E5E5A; font-weight: 600;">Total Transactions</div>
+              <div style="font-size: 18px; color: #0E5E5A; font-weight: bold; margin-top: 2px;">
                 ${transactions.length}
               </div>
             </div>
@@ -506,7 +506,7 @@ export async function exportVendorStatementPDF(
           <table class="table">
             <thead>
               <tr>
-                <th style="width: 80px; text-align: center;">Txn No</th>
+                <th style="width: 80px; text-align: center;">VTN No</th>
                 <th style="width: 100px;">Date</th>
                 <th>Description</th>
                 <th style="width: 140px;">Type</th>
@@ -554,7 +554,7 @@ export async function exportReportsPDF(
         const isPos = t.type === 'credit' || t.type === 'debit';
         return `
           <tr>
-            <td style="padding: 8px; border-bottom: 1px solid #E2E8F0; text-align: center; font-size: 10px; font-weight: bold; color: #1D4ED8;">${t.txnNo || idx + 1}</td>
+            <td style="padding: 8px; border-bottom: 1px solid #E2E8F0; text-align: center; font-size: 10px; font-weight: bold; color: #0B4F4B;">${t.txnNo || idx + 1}</td>
             <td style="padding: 8px; border-bottom: 1px solid #E2E8F0;">${formatDate(t.date)}</td>
             <td style="padding: 8px; border-bottom: 1px solid #E2E8F0;">
               <strong>${t.name || '—'}</strong><br/>
@@ -584,12 +584,12 @@ export async function exportReportsPDF(
           <title>Consolidated Audit Report</title>
           <style>
             body { font-family: sans-serif; padding: 20px; color: #1E293B; }
-            h1 { color: #1E40AF; margin-bottom: 4px; }
+            h1 { color: #0E5E5A; margin-bottom: 4px; }
             .meta { font-size: 13px; color: #64748B; margin-bottom: 20px; }
             .kpis { display: flex; gap: 12px; margin-bottom: 20px; }
             .kpi { flex: 1; padding: 12px; border-radius: 8px; text-align: center; }
             table { width: 100%; border-collapse: collapse; font-size: 12px; }
-            th { background-color: #1E40AF; color: white; padding: 8px; text-align: left; }
+            th { background-color: #0E5E5A; color: white; padding: 8px; text-align: left; }
           </style>
         </head>
         <body>
@@ -617,7 +617,7 @@ export async function exportReportsPDF(
           <table>
             <thead>
               <tr>
-                <th style="width: 70px; text-align: center;">Txn No</th>
+                <th style="width: 70px; text-align: center;">CTN / VTN</th>
                 <th style="width: 90px;">Date</th>
                 <th>Entity & Description</th>
                 <th style="width: 90px;">Source</th>

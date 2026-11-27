@@ -21,6 +21,7 @@ import { collection, doc, writeBatch } from '../firebase/firestore';
 import { db } from '../firebaseConfig';
 import { useTheme } from '../context/ThemeContext';
 import { toTitleCase } from '../utils/textFormatting';
+import { saveInBackground } from '../utils/offlineWrites';
 import { normalizeName, normalizePhone, toMillis } from '../utils/contactMatching';
 
 interface ExistingCustomer {
@@ -81,7 +82,7 @@ export function ContactPickerModal({
   customerIdsWithTransactions,
   onImported,
 }: ContactPickerModalProps) {
-  const { colors, isDark } = useTheme();
+  const { colors } = useTheme();
   const insets = useSafeAreaInsets();
 
   const [loading, setLoading] = useState(false);
@@ -192,6 +193,8 @@ export function ContactPickerModal({
     try {
       const now = new Date();
       const newIds: string[] = [];
+      // Not awaited: offline the customers are stored on the phone at once and uploaded later
+      const commits: Promise<unknown>[] = [];
       for (let i = 0; i < chosen.length; i += BATCH_SIZE) {
         const batch = writeBatch(db);
         chosen.slice(i, i + BATCH_SIZE).forEach(c => {
@@ -204,11 +207,14 @@ export function ContactPickerModal({
             place: '',
             isFavorite: false,
             source: 'contacts',
+            currentBalance: 0,
+            txnCount: 0,
             createdAt: now,
           });
         });
-        await batch.commit();
+        commits.push(batch.commit());
       }
+      saveInBackground(Promise.all(commits), 'customers');
       onImported?.(newIds);
       handleClose();
       Alert.alert('Customers Added', `${chosen.length} ${chosen.length === 1 ? 'contact' : 'contacts'} added to your customer directory.`);
@@ -230,11 +236,13 @@ export function ContactPickerModal({
     const doRemove = async () => {
       setSaving(true);
       try {
+        const commits: Promise<unknown>[] = [];
         for (let i = 0; i < removableBulk.length; i += BATCH_SIZE) {
           const batch = writeBatch(db);
           removableBulk.slice(i, i + BATCH_SIZE).forEach(c => batch.delete(doc(db, 'customers', c.id)));
-          await batch.commit();
+          commits.push(batch.commit());
         }
+        saveInBackground(Promise.all(commits), 'removal');
         const removedIds = new Set(removableBulk.map(c => c.id));
         // Those contacts are no longer "already added"
         const remaining = customers.filter(c => !removedIds.has(c.id));
@@ -272,7 +280,7 @@ export function ContactPickerModal({
         style={[
           styles.row,
           { borderBottomColor: colors.border },
-          isChecked && { backgroundColor: isDark ? '#1E3A5F' : '#EFF6FF' },
+          isChecked && { backgroundColor: colors.primarySoft },
         ]}
         onPress={() => toggle(item.key)}
         disabled={item.alreadyAdded}

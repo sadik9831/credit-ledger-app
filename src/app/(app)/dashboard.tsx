@@ -17,10 +17,10 @@ import {
   query,
   where,
   onSnapshot,
-  addDoc,
   doc,
   updateDoc,
   deleteDoc,
+  writeBatch,
 } from '../../firebase/firestore';
 import { AuthContext } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
@@ -28,6 +28,8 @@ import { useBusiness } from '../../context/BusinessContext';
 import { useRouter } from 'expo-router';
 import { InvoiceGeneratorModal } from '../../components/InvoiceGeneratorModal';
 import { formatDate } from '../../utils/dateFilters';
+import { CUSTOMER_LEDGER } from '../../utils/ledgerSync';
+import { saveInBackground, previewPartyBalance } from '../../utils/offlineWrites';
 
 interface Stats {
   totalCustomers: number;
@@ -42,6 +44,7 @@ interface CustomerOption {
   phone?: string;
   place?: string;
   currentBalance?: number;
+  lastTransactionAt?: any;
 }
 
 interface QuickPaymentItem {
@@ -102,6 +105,7 @@ export default function DashboardScreen() {
           phone: d.phone,
           place: d.place,
           currentBalance: bal,
+          lastTransactionAt: d.lastTransactionAt,
         });
       });
       setCustomers(list);
@@ -193,7 +197,8 @@ export default function DashboardScreen() {
     setShowPaymentModal(true);
   };
 
-  const submitPayment = async () => {
+  // Saves are not awaited: offline they are stored on the phone at once and uploaded later
+  const submitPayment = () => {
     if (!paymentData.customerName.trim() || !paymentData.amount.trim()) {
       Alert.alert('Required', 'Please enter customer name and amount');
       return;
@@ -210,34 +215,42 @@ export default function DashboardScreen() {
 
     try {
       if (editingPaymentItem) {
-        await updateDoc(doc(db, 'quick_payments', editingPaymentItem.id), {
-          customerName: paymentData.customerName.trim(),
-          amount: parsedAmount,
-          description: paymentData.description.trim() || 'Quick payment from dashboard',
-        });
+        saveInBackground(
+          updateDoc(doc(db, 'quick_payments', editingPaymentItem.id), {
+            customerName: paymentData.customerName.trim(),
+            amount: parsedAmount,
+            description: paymentData.description.trim() || 'Quick payment from dashboard',
+          }),
+          'payment'
+        );
 
         if (editingPaymentItem.transactionId) {
-          try {
-            await updateDoc(doc(db, 'transactions', editingPaymentItem.transactionId), {
-              customerName: paymentData.customerName.trim(),
-              amount: parsedAmount,
-              description: paymentData.description.trim() || 'Payment received (Quick Record)',
-              // Typed text is kept; blank lets the ledger sync write the payment split description
-              autoDescription: !paymentData.description.trim(),
-            });
-          } catch (e) {
-            console.log('Linked transaction not found or already removed:', e);
-          }
+          updateDoc(doc(db, 'transactions', editingPaymentItem.transactionId), {
+            customerName: paymentData.customerName.trim(),
+            amount: parsedAmount,
+            description: paymentData.description.trim() || 'Payment received (Quick Record)',
+            // Typed text is kept; blank lets the ledger sync write the payment split description
+            autoDescription: !paymentData.description.trim(),
+          }).catch((e) => console.log('Linked transaction not found or already removed:', e));
+
+          // Balance shown at once; recalculated exactly by the background ledger sync when online
+          previewPartyBalance(
+            CUSTOMER_LEDGER,
+            customers.find((c) => c.id === editingPaymentItem.customerId),
+            { balance: -(parsedAmount - (Number(editingPaymentItem.amount) || 0)) }
+          );
         }
 
-        // Customer balance is recalculated exactly by the background ledger sync
         Alert.alert('Success', 'Quick payment updated successfully!');
       } else {
         const now = new Date();
+        // Payment + its quick-payment record are saved together
+        const batch = writeBatch(db);
         let createdTransactionId: string | null = null;
         if (matchedCustomer) {
           // Record directly in transactions so the customer ledger and balance update immediately!
-          const transDoc = await addDoc(collection(db, 'transactions'), {
+          const transRef = doc(collection(db, 'transactions'));
+          batch.set(transRef, {
             userId: user?.uid,
             customerId: matchedCustomer.id,
             customerName: matchedCustomer.name,
@@ -249,11 +262,10 @@ export default function DashboardScreen() {
             createdAt: now,
             source: 'dashboard_quick_payment',
           });
-          createdTransactionId = transDoc.id;
-          // Customer balance is recalculated exactly by the background ledger sync
+          createdTransactionId = transRef.id;
         }
 
-        await addDoc(collection(db, 'quick_payments'), {
+        batch.set(doc(collection(db, 'quick_payments')), {
           userId: user?.uid,
           customerId: matchedCustomer ? matchedCustomer.id : null,
           transactionId: createdTransactionId,
@@ -265,6 +277,11 @@ export default function DashboardScreen() {
           createdAt: now,
           source: 'dashboard_quick_payment',
         });
+        saveInBackground(batch.commit(), 'payment');
+
+        if (matchedCustomer) {
+          previewPartyBalance(CUSTOMER_LEDGER, matchedCustomer, { balance: -parsedAmount, count: 1, date: now });
+        }
 
         Alert.alert(
           'Payment Recorded',
@@ -292,15 +309,18 @@ export default function DashboardScreen() {
         {
           text: 'Delete',
           style: 'destructive',
-          onPress: async () => {
+          onPress: () => {
             try {
-              await deleteDoc(doc(db, 'quick_payments', payment.id));
+              saveInBackground(deleteDoc(doc(db, 'quick_payments', payment.id)), 'deletion');
               if (payment.transactionId) {
-                try {
-                  await deleteDoc(doc(db, 'transactions', payment.transactionId));
-                } catch (e) {
-                  console.log('Linked transaction not found or already deleted:', e);
-                }
+                deleteDoc(doc(db, 'transactions', payment.transactionId)).catch((e) =>
+                  console.log('Linked transaction not found or already deleted:', e)
+                );
+                previewPartyBalance(
+                  CUSTOMER_LEDGER,
+                  customers.find((c) => c.id === payment.customerId),
+                  { balance: Number(payment.amount) || 0, count: -1 }
+                );
               }
               if (editingPaymentItem?.id === payment.id) {
                 setShowPaymentModal(false);
@@ -372,7 +392,7 @@ export default function DashboardScreen() {
           style={[styles.actionButton, { backgroundColor: colors.card, borderColor: colors.border }]}
           onPress={() => setShowInvoiceModal(true)}
         >
-          <View style={[styles.actionIcon, { backgroundColor: isDark ? '#1E3A5F' : colors.surfaceSecondary }]}>
+          <View style={[styles.actionIcon, { backgroundColor: colors.primarySoft }]}>
             <Text style={styles.actionIconText}>🧾</Text>
           </View>
           <View style={styles.actionContent}>
@@ -388,7 +408,7 @@ export default function DashboardScreen() {
           style={[styles.actionButton, { backgroundColor: colors.card, borderColor: colors.border }]}
           onPress={viewReports}
         >
-          <View style={[styles.actionIcon, { backgroundColor: isDark ? '#1E3A5F' : colors.surfaceSecondary }]}>
+          <View style={[styles.actionIcon, { backgroundColor: colors.primarySoft }]}>
             <Text style={styles.actionIconText}>📊</Text>
           </View>
           <View style={styles.actionContent}>
@@ -658,7 +678,7 @@ const styles = StyleSheet.create({
   },
   headerSubtitle: {
     fontSize: 14,
-    color: '#E0E7FF',
+    color: 'rgba(255, 255, 255, 0.85)',
   },
   statsGrid: {
     flexDirection: 'row',

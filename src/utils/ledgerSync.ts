@@ -2,8 +2,9 @@
  * Ledger sync: keeps every customer AND vendor transaction consistent.
  *
  *  1. Transaction numbers — each transaction gets a unique, per-user number:
- *       customers → TXN-0001, TXN-0002, …   vendors → VTX-0001, VTX-0002, …
+ *       customers → CTN-0001, CTN-0002, …   vendors → VTN-0001, VTN-0002, …
  *     Existing transactions are numbered in ledger (date) order; new ones get the next number.
+ *     Numbers written with an older prefix (TXN-/VTX-) are renamed, keeping the same digits.
  *  2. Payment split — each payment records exactly which credits/bills it settled and how much
  *     (`appliedToCredits`), recalculated from scratch so edits/deletes never leave stale splits.
  *       - "Mark as Paid" / "Record Payment Made" payments (`targetCreditId`) settle their chosen
@@ -26,20 +27,24 @@ export interface LedgerKind {
   /** Transaction type that creates an amount owed (customer credit / vendor purchase bill) */
   creditType: 'credit' | 'debit';
   prefix: string;
+  /** Older prefixes still found on existing records; renamed to `prefix` (same digits) by the sync */
+  legacyPrefixes: string[];
 }
 
 export const CUSTOMER_LEDGER: LedgerKind = {
   collection: 'transactions',
   partyKey: 'customerId',
   creditType: 'credit',
-  prefix: 'TXN-',
+  prefix: 'CTN-', // Customer Transaction Number
+  legacyPrefixes: ['TXN-'],
 };
 
 export const VENDOR_LEDGER: LedgerKind = {
   collection: 'vendor_transactions',
   partyKey: 'vendorId',
   creditType: 'debit',
-  prefix: 'VTX-',
+  prefix: 'VTN-', // Vendor Transaction Number
+  legacyPrefixes: ['VTX-'],
 };
 
 /** Backwards-compatible default (customer) prefix. */
@@ -53,6 +58,10 @@ export const parseTxnSeq = (txnNo?: string, prefix: string = TXN_PREFIX): number
   const n = parseInt(txnNo.slice(prefix.length), 10);
   return isNaN(n) ? 0 : n;
 };
+
+/** Sequence number of a ledger transaction number, with the current or an older prefix (0 = none). */
+export const ledgerSeq = (txnNo: string | undefined, kind: LedgerKind): number =>
+  [kind.prefix, ...kind.legacyPrefixes].reduce((seq, p) => seq || parseTxnSeq(txnNo, p), 0);
 
 const inr = (n: number) => `₹${(Math.round(n * 100) / 100).toLocaleString('en-IN')}`;
 const round2 = (n: number) => Math.round(n * 100) / 100;
@@ -406,14 +415,16 @@ export function findInlineAttachments(all: LedgerTransaction[]) {
 export function planLedgerSync(all: LedgerTransaction[], kind: LedgerKind = CUSTOMER_LEDGER): LedgerUpdate[] {
   const txns = all.filter(t => t[kind.partyKey]);
 
-  // 1. Assign transaction numbers to any transaction missing one (in ledger order)
+  // 1. Assign transaction numbers to any transaction missing one (in ledger order).
+  //    Numbers with an older prefix keep their digits under the current prefix (TXN-0007 → CTN-0007).
   let maxSeq = 0;
-  txns.forEach(t => {
-    maxSeq = Math.max(maxSeq, parseTxnSeq(t.txnNo, kind.prefix));
-  });
   const txnNoById: Record<string, string> = {};
   txns.forEach(t => {
-    if (parseTxnSeq(t.txnNo, kind.prefix) > 0) txnNoById[t.id] = t.txnNo as string;
+    const seq = ledgerSeq(t.txnNo, kind);
+    if (seq > 0) {
+      txnNoById[t.id] = formatTxnNo(seq, kind.prefix);
+      maxSeq = Math.max(maxSeq, seq);
+    }
   });
   // Guard against duplicates (e.g. two devices offline) — later duplicates get renumbered
   const seen = new Set<string>();

@@ -15,6 +15,8 @@ import { signOut } from '../../firebase/auth';
 import { auth } from '../../firebaseConfig';
 import { router } from 'expo-router';
 import { useLedgerSync } from '../../utils/useLedgerSync';
+import { OfflineChip } from '../../components/OfflineChip';
+import { Image } from 'expo-image';
 
 // Reference to the drawer navigation object
 const drawerNavRef: { current: any } = { current: null };
@@ -27,7 +29,7 @@ const openAppDrawer = () => {
 
 function CustomDrawerContent(props: any) {
   const { user } = useContext(AuthContext);
-  const { colors, isDark } = useTheme();
+  const { colors } = useTheme();
 
   useEffect(() => {
     drawerNavRef.current = props.navigation;
@@ -57,7 +59,10 @@ function CustomDrawerContent(props: any) {
       <ScrollView style={styles.drawerContent}>
         {/* Header */}
         <View style={[styles.drawerHeader, { borderBottomColor: colors.border }]}>
-          <Text style={[styles.appName, { color: colors.primary }]}>💰 Credit Ledger</Text>
+          <View style={styles.brandRow}>
+            <Image source={require('../../../assets/images/icon.png')} style={styles.brandLogo} contentFit="cover" />
+            <Text style={[styles.appName, { color: colors.primary }]}>Credit Ledger</Text>
+          </View>
           <Text style={[styles.userEmail, { color: colors.textSecondary }]}>{user?.email}</Text>
         </View>
 
@@ -70,7 +75,7 @@ function CustomDrawerContent(props: any) {
               style={[
                 styles.drawerItem,
                 isActive && {
-                  backgroundColor: isDark ? '#1E3A5F' : '#E0F2FE',
+                  backgroundColor: colors.primarySoft,
                   borderLeftWidth: 4,
                   borderLeftColor: colors.primary,
                 },
@@ -222,6 +227,8 @@ export default function AppLayout() {
           headerTitleStyle: {
             fontWeight: 'bold',
           },
+          // '📴 Offline' badge (only while there is no internet); tap for what works offline
+          headerRight: () => <OfflineChip />,
         }}
         drawerContent={CustomDrawerContent}
       >
@@ -282,10 +289,20 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     marginBottom: 20,
   },
+  brandRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginBottom: 8,
+  },
+  brandLogo: {
+    width: 36,
+    height: 36,
+    borderRadius: 9,
+  },
   appName: {
     fontSize: 24,
     fontWeight: 'bold',
-    marginBottom: 8,
   },
   userEmail: {
     fontSize: 13,

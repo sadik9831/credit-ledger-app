@@ -14,12 +14,14 @@ import {
 import * as Print from 'expo-print';
 import * as WebBrowser from 'expo-web-browser';
 import { db } from '../firebaseConfig';
-import { collection, addDoc, query, where, getDocs } from '../firebase/firestore';
+import { collection, doc, writeBatch, query, where, getDocs } from '../firebase/firestore';
 import { useBusiness } from '../context/BusinessContext';
 import { useTheme } from '../context/ThemeContext';
 import { formatDate, formatDateToDMY, parseDateInput, formatDateInputAsTyping } from '../utils/dateFilters';
 import { shareNamedPdf } from '../utils/pdfExport';
 import { toTitleCase } from '../utils/textFormatting';
+import { CUSTOMER_LEDGER } from '../utils/ledgerSync';
+import { saveInBackground, previewPartyBalance } from '../utils/offlineWrites';
 
 export interface InvoiceItem {
   id: string;
@@ -113,7 +115,7 @@ export function InvoiceGeneratorModal({
   initialCustomer,
 }: InvoiceModalProps) {
   const { profile } = useBusiness();
-  const { colors, isDark } = useTheme();
+  const { colors } = useTheme();
 
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
@@ -273,6 +275,9 @@ export function InvoiceGeneratorModal({
     setIsSubmitting(true);
 
     try {
+      // New customer (if any) + invoice are saved together. Not awaited: offline they are stored
+      // on the phone at once and uploaded automatically when the internet is back.
+      const batch = writeBatch(db);
       let resolvedCustomerId = selectedCustomerId;
 
       // If customer wasn't picked from list, resolve or auto-create customer document in Firestore
@@ -283,15 +288,18 @@ export function InvoiceGeneratorModal({
         if (existing) {
           resolvedCustomerId = existing.id;
         } else {
-          const newDoc = await addDoc(collection(db, 'customers'), {
+          const newRef = doc(collection(db, 'customers'));
+          batch.set(newRef, {
             userId,
             name: toTitleCase(customerName),
             phone: customerPhone.trim(),
             place: '',
             isFavorite: false,
+            currentBalance: 0,
+            txnCount: 0,
             createdAt: new Date(),
           });
-          resolvedCustomerId = newDoc.id;
+          resolvedCustomerId = newRef.id;
         }
       }
 
@@ -312,7 +320,7 @@ export function InvoiceGeneratorModal({
 
       // Store in transactions collection
       if (userId && resolvedCustomerId) {
-        await addDoc(collection(db, 'transactions'), {
+        batch.set(doc(collection(db, 'transactions')), {
           customerId: resolvedCustomerId,
           userId,
           type: 'credit',
@@ -334,6 +342,14 @@ export function InvoiceGeneratorModal({
           date: finalDate,
           createdAt: now,
         });
+        saveInBackground(batch.commit(), 'invoice');
+
+        // Customer directory balance updates straight away (offline too)
+        previewPartyBalance(
+          CUSTOMER_LEDGER,
+          { id: resolvedCustomerId },
+          { balance: grandTotal, count: 1, date: finalDate }
+        );
       }
 
       // If optional print was explicitly tapped
@@ -383,8 +399,8 @@ export function InvoiceGeneratorModal({
             <title>Invoice - ${invoiceNumber}</title>
             <style>
               body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #1E293B; padding: 24px; margin: 0; background-color: #ffffff; }
-              .header { display: flex; justify-content: space-between; border-bottom: 3px solid #1E40AF; padding-bottom: 16px; margin-bottom: 24px; }
-              .biz-name { font-size: 26px; font-weight: 800; color: #1E40AF; margin: 0; }
+              .header { display: flex; justify-content: space-between; border-bottom: 3px solid #0E5E5A; padding-bottom: 16px; margin-bottom: 24px; }
+              .biz-name { font-size: 26px; font-weight: 800; color: #0E5E5A; margin: 0; }
               .biz-sub { font-size: 13px; color: #64748B; margin: 3px 0; }
               .inv-title { font-size: 26px; font-weight: 800; color: #0F172A; text-align: right; margin: 0; }
               .inv-meta { text-align: right; font-size: 13px; color: #64748B; margin: 3px 0; }
@@ -392,10 +408,10 @@ export function InvoiceGeneratorModal({
               .box { flex: 1; background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 8px; padding: 14px; }
               .box-title { font-size: 11px; text-transform: uppercase; font-weight: 700; color: #64748B; margin-bottom: 6px; }
               table { width: 100%; border-collapse: collapse; margin-bottom: 20px; }
-              th { background-color: #1E40AF; color: white; padding: 10px; text-align: left; font-size: 13px; }
+              th { background-color: #0E5E5A; color: white; padding: 10px; text-align: left; font-size: 13px; }
               .totals-table { width: 320px; margin-left: auto; margin-bottom: 30px; font-size: 14px; }
               .totals-table td { padding: 8px; }
-              .grand-total { font-size: 18px; font-weight: 800; color: #1E40AF; border-top: 2px solid #1E40AF; }
+              .grand-total { font-size: 18px; font-weight: 800; color: #0E5E5A; border-top: 2px solid #0E5E5A; }
               .footer { border-top: 1px solid #E2E8F0; padding-top: 16px; font-size: 12px; color: #64748B; text-align: center; }
             </style>
           </head>
@@ -690,7 +706,7 @@ export function InvoiceGeneratorModal({
                               style={[
                                 styles.dropdownItemRow,
                                 { borderBottomColor: colors.border },
-                                isSelected && { backgroundColor: isDark ? '#1E3A5F' : '#EFF6FF' },
+                                isSelected && { backgroundColor: colors.primarySoft },
                               ]}
                               onPress={() => handleSelectCustomer(c)}
                             >
@@ -891,7 +907,7 @@ export function InvoiceGeneratorModal({
             <View
               style={[
                 styles.totalBox,
-                { backgroundColor: isDark ? '#1E3A5F' : '#EFF6FF', borderColor: colors.primary },
+                { backgroundColor: colors.primarySoft, borderColor: colors.primary },
               ]}
             >
               <View>
