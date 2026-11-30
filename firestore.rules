@@ -64,6 +64,14 @@ service cloud.firestore {
       allow update: if ownsExisting() && ownsIncoming();
     }
 
+    // GST invoices made on the invoice website (invoice-web/). Each one is also a credit entry
+    // in `transactions`, linked by invoiceId.
+    match /invoices/{id} {
+      allow read, delete: if ownsExisting();
+      allow create: if ownsIncoming();
+      allow update: if ownsExisting() && ownsIncoming();
+    }
+
     // Business profile: one document per user, keyed by their uid
     match /user_profiles/{uid} {
       allow read, write: if signedIn() && request.auth.uid == uid;

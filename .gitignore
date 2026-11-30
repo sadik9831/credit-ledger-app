@@ -45,3 +45,8 @@ example
 # Native Firebase config — provided to EAS Build as the secret file env var GOOGLE_SERVICES_JSON
 google-services.json
 GoogleService-Info.plist
+
+# Firebase CLI / emulator logs
+firebase-debug.log
+firestore-debug.log
+.firebase/

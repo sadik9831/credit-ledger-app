@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>GST INVOICE</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <link rel="icon" href="favicon.png">
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
+  <link rel="stylesheet" href="style.css?v=3.4">
+</head>
+<body>
+
+<!-- Login: same email and password as the Credit Ledger app -->
+<div id="login-overlay" class="login-overlay">
+  <form class="login-card" onsubmit="handleLogin(event)">
+    <img src="logo.png" alt="" class="login-logo" width="72" height="72">
+    <h2>GST Invoice</h2>
+    <p class="login-sub">Log in with your Credit Ledger app account</p>
+    <div id="login-checking" class="loading">Checking login...</div>
+    <div id="login-fields" style="display: none;">
+      <label for="login-email">Email</label>
+      <input type="email" id="login-email" autocomplete="username" required>
+      <label for="login-password">Password</label>
+      <input type="password" id="login-password" autocomplete="current-password" required>
+      <button type="submit" id="login-btn">Log in</button>
+      <button type="button" class="link-btn" onclick="handleForgotPassword()">Forgot password?</button>
+      <div id="login-error" class="error"></div>
+    </div>
+  </form>
+</div>
+
+<div class="account-bar">
+  <span id="account-email"></span>
+  <button type="button" class="link-btn" onclick="handleLogout()">Log out</button>
+</div>
+
+<div class="actions">
+  <button onclick="addItem()">Add Item</button>
+  <button id="save-pdf-btn" onclick="generatePDF()">Save &amp; Download PDF</button>
+  <button onclick="refreshInvoiceData()">Refresh Invoice Data</button>
+  <button onclick="toggleLoadInvoice()" style="background-color: #28a745;">Load Old Invoice</button>
+  <button onclick="resetToNewInvoice()" style="background-color: #ff9800;">New Invoice</button>
+  <button id="delete-current-invoice-btn" onclick="deleteCurrentLoadedInvoice()" style="background-color: #dc3545; display: none;">Delete Current Invoice</button>
+  <div class="paid-now">
+    <label><input type="checkbox" id="paid-now"> <strong>Paid now</strong> (cash / UPI)</label>
+    <div id="paid-now-hint" class="paid-now-hint">Ticked: the payment is recorded too, so the customer's balance does not go up.</div>
+  </div>
+</div>
+
+<!-- Load Invoice Section -->
+<div id="load-invoice-section" class="load-invoice-section" style="display: none;">
+  <div class="load-invoice-box">
+    <h3>Load Existing Invoice</h3>
+    <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
+      <select id="old-invoice-dropdown" style="flex: 1; min-width: 200px; padding: 8px; font-size: 14px;">
+        <option value="">-- Select Invoice --</option>
+      </select>
+      <button onclick="loadSelectedInvoice()" style="background-color: #007bff; color: white; border: none; padding: 8px 16px; border-radius: 4px; cursor: pointer;">Load</button>
+      <button onclick="deleteSelectedInvoice()" style="background-color: #dc3545; color: white; border: none; padding: 8px 16px; border-radius: 4px; cursor: pointer;">Delete Invoice</button>
+      <button onclick="toggleLoadInvoice()" style="background-color: #6c757d; color: white; border: none; padding: 8px 16px; border-radius: 4px; cursor: pointer;">Cancel</button>
+    </div>
+    <div id="load-invoice-status" style="margin-top: 10px;"></div>
+  </div>
+</div>
+
+<div class="invoice-box" id="invoice">
+  <h1 class="center">GST INVOICE</h1>
+  <div class="flex-space">
+  <div>
+    <strong>INVOICE NO</strong><br>
+    <input type="text" id="invoice-no" value="" placeholder="Loading...">
+    <div id="invoice-no-status" class="loading pdf-hide">Loading invoice number...</div>
+  </div>
+  <div class="date-container">
+    <strong>INVOICE DATE</strong><br>
+    <div class="date-input-wrapper">
+      <div id="invoice-date-display" class="date-display" onclick="enableDateEdit()">
+        <span id="date-text"></span>
+        <span class="edit-icon pdf-hide">✏️</span>
+      </div>
+      <input type="date" id="invoice-date" class="date-input" onblur="handleDateBlur()" onkeydown="handleDateKeydown(event)">
+    </div>
+    <div id="date-actions" class="date-actions">
+      <button class="date-btn save" onclick="saveDateEdit()">Save</button>
+      <button class="date-btn cancel" onclick="cancelDateEdit()">Cancel</button>
+    </div>
+    <div id="invoice-date-status" class="loading pdf-hide" style="display: none;"></div>
+  </div>
+</div>
+
+  <div class="section">
+  <div class="col" style="max-width: 40%; flex: 0 0 40%;">
+    <div class="boxed-section">
+      <h3>Billed By</h3>
+      <p style="margin: 0;"><strong>BISMILLA HYDRALICS WORKS</strong></p>
+      <p style="margin: 0;">OPP JAGADESWARI THEATRE, MARKAPUR,</p>
+      <p style="margin: 0;">Andhra Pradesh, India - 523316</p>
+      <p style="margin: 0;">GSTIN: 37GOMPS6036E1ZH</p>
+      <p style="margin: 0;">Phone: +91 99665 94717</p>
+    </div>
+  </div>
+
+  <div class="col" style="max-width: 60%; flex: 0 0 60%;">
+    <div class="boxed-section">
+      <h3>Billed To</h3>
+      <div style="line-height: 1.4;">
+        <p style="margin: 0; position: relative;">
+          <label for="customer-dropdown" style="display: block; font-weight: bold; margin-bottom: 5px;">Customer name:</label>
+          <input type="search" id="customer-search" class="customer-search pdf-hide" placeholder="🔍 Search customer (name, place or GSTIN)" oninput="filterCustomerList()" autocomplete="off">
+          <span id="customer-count" class="customer-count pdf-hide"></span>
+          <select id="customer-dropdown" onchange="selectCustomer()" style="width: 100%; font-weight: bold; font-size: 1.0em; padding: 5px; border: 1px solid #ccc; border-radius: 4px;">
+            <option value="">-- Select Customer --</option>
+            <option value="new">+ Add New Customer</option>
+          </select>
+          <input type="text" id="customer-name" placeholder="Enter new customer name" style="width: 100%; font-weight: bold; font-size: 1.0em; display: none; margin-top: 5px;">
+
+          <span id="customer-loading" class="loading" style="display: none; margin-top: 5px;">Loading customers...</span>
+        </p>
+
+        <p style="margin: 0;">
+          <label for="customer-address1" style="display: block; font-weight: bold; margin-bottom: 2px;">Address Line 1:</label>
+          <input type="text" id="customer-address1" placeholder="Address Line 1" style="width: 100%;">
+        </p>
+
+        <p style="margin: 0;">
+          <label for="customer-address2" style="display: block; font-weight: bold; margin-bottom: 2px;">Address Line 2:</label>
+          <input type="text" id="customer-address2" placeholder="Address Line 2" style="width: 100%;">
+        </p>
+
+        <p style="margin: 0;">
+          <label for="customer-address3" style="display: block; font-weight: bold; margin-bottom: 2px;">Address Line 3:</label>
+          <input type="text" id="customer-address3" placeholder="Address Line 3" style="width: 100%;">
+        </p>
+
+        <p style="margin: 0;">
+          <label for="customer-gstin" style="display: block; font-weight: bold; margin-bottom: 2px;">GSTIN:</label>
+          <input type="text" id="customer-gstin" placeholder="GSTIN" style="width: 80%; font-weight: bold; text-transform: uppercase;">
+        </p>
+
+        <!-- OCR Upload Section: shown only for "+ Add New Customer" -->
+        <div id="ocr-section" class="ocr-section pdf-hide" style="display: none; margin-top: 12px; padding: 12px; border: 2px dashed #004aad; border-radius: 8px; background: #f0f6ff;">
+          <p style="margin: 0 0 4px 0; font-weight: bold; font-size: 13px; color: #004aad;">Scan Document to Auto-Fill</p>
+          <p style="margin: 0 0 8px 0; font-size: 12px; color: #555;">GST certificate, old bill or visiting card. Hold the phone straight above it, in good light.</p>
+          <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+            <button type="button" onclick="triggerOCRInput('ocr-camera-input')" style="background-color: #004aad; color: white; border: none; padding: 8px 14px; border-radius: 4px; cursor: pointer; font-size: 13px; font-weight: bold;">Camera</button>
+            <button type="button" onclick="triggerOCRInput('ocr-gallery-input')" style="background-color: #28a745; color: white; border: none; padding: 8px 14px; border-radius: 4px; cursor: pointer; font-size: 13px; font-weight: bold;">Gallery</button>
+            <button type="button" onclick="triggerOCRInput('ocr-pdf-input')" style="background-color: #ff9800; color: white; border: none; padding: 8px 14px; border-radius: 4px; cursor: pointer; font-size: 13px; font-weight: bold;">PDF</button>
+          </div>
+          <!-- Distinct file inputs for Camera, Gallery, and PDF -->
+          <input type="file" id="ocr-camera-input" accept="image/*" capture="environment" style="display:none;" onchange="onOCRFileSelected(this)">
+          <input type="file" id="ocr-gallery-input" accept="image/*" style="display:none;" onchange="onOCRFileSelected(this)">
+          <input type="file" id="ocr-pdf-input" accept="application/pdf,image/*" style="display:none;" onchange="onOCRFileSelected(this)">
+          <div id="ocr-status" style="margin-top: 10px; font-size: 13px; line-height: 1.4; display: none;"></div>
+          <div id="ocr-preview" style="margin-top: 10px; display: none;">
+            <img id="ocr-preview-img" alt="Scanned document" style="max-width: 100%; max-height: 180px; border-radius: 4px; border: 1px solid #ccc; object-fit: contain;">
+          </div>
+          <details id="ocr-raw" class="ocr-raw" style="display: none;">
+            <summary>Show scanned text</summary>
+            <textarea id="ocr-raw-text" readonly rows="8"></textarea>
+          </details>
+        </div>
+        <div class="pdf-hide" style="margin-top: 10px; display: flex; gap: 5px; flex-wrap: wrap;">
+          <button id="save-customer-btn" onclick="saveCurrentCustomer()" style="background-color: #28a745; color: white; border: none; padding: 5px 10px; border-radius: 3px; cursor: pointer; font-size: 12px;">
+            Save Customer
+          </button>
+          <button onclick="refreshCustomers()" style="background-color: #007bff; color: white; border: none; padding: 5px 10px; border-radius: 3px; cursor: pointer; font-size: 12px;">
+            Refresh List
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+  <table class="invoice-table">
+    <thead>
+    <tr>
+      <th>S.No</th>
+      <th>Item</th>
+      <th>GST Rate</th>
+      <th>Qty</th>
+      <th>Rate</th>
+      <th>Amount</th>
+      <th class="cgst">CGST</th>
+      <th class="sgst">SGST</th>
+      <th class="igst">IGST</th>
+      <th>Total</th>
+      <th class="pdf-hide">Action</th>
+    </tr>
+    </thead>
+    <tbody id="item-body"></tbody>
+  </table>
+  <p class="entry-hint pdf-hide">💡 Type in any yellow box: <strong>Rate</strong> (per piece, before GST), <strong>Amount</strong> (before GST) or <strong>Total</strong> (with GST). The others are worked out for you.</p>
+<div class="totals">
+  <table style="width: 100%; margin-bottom: 8px;">
+    <tr>
+      <td><strong>Total (Before Tax)</strong></td>
+      <td style="width:10px; text-align:center;">:</td>
+      <td>₹<span id="amount-total">0.00</span></td>
+    </tr>
+    <tr id="discount-row">
+      <td><strong>Discount</strong></td>
+      <td style="text-align:center;">:</td>
+      <td>
+        <div style="display: flex; align-items: center; gap: 5px;">
+          <input type="number" id="discount-value" value="0" min="0" step="0.01" onchange="recalculate()" style="width: 80px; padding: 3px;" class="pdf-hide">
+          <select id="discount-type" onchange="recalculate()" style="width: 60px; padding: 3px;" class="pdf-hide">
+            <option value="fixed">₹</option>
+            <option value="percent" selected>%</option>
+          </select>
+          <span id="discount-display-pdf" style="display: none;">(<span id="discount-type-text"></span>)</span>
+          <span style="margin-left: 0px;">₹<span id="discount-amount">0.00</span></span>
+        </div>
+      </td>
+    </tr>
+    <tr id="after-discount-row">
+      <td><strong>Total After Discount</strong></td>
+      <td style="text-align:center;">:</td>
+      <td>₹<span id="amount-after-discount">0.00</span></td>
+    </tr>
+    <tr id="cgst-row">
+      <td><strong>CGST (9%)</strong></td>
+      <td style="text-align:center;">:</td>
+      <td>₹<span id="cgst-total">0.00</span></td>
+    </tr>
+    <tr id="sgst-row">
+      <td><strong>SGST (9%)</strong></td>
+      <td style="text-align:center;">:</td>
+      <td>₹<span id="sgst-total">0.00</span></td>
+    </tr>
+    <tr id="igst-row">
+      <td><strong>IGST (18%)</strong></td>
+      <td style="text-align:center;">:</td>
+      <td>₹<span id="igst-total">0.00</span></td>
+    </tr>
+    <tr>
+      <td><strong>Total Tax</strong></td>
+      <td style="text-align:center;">:</td>
+      <td>₹<span id="tax-total">0.00</span></td>
+    </tr>
+    <tr>
+      <td><strong>Total (After Tax)</strong></td>
+      <td style="text-align:center;">:</td>
+      <td>₹<span id="grand-total">0.00</span></td>
+    </tr>
+    <tr>
+      <td><strong>Amount In Words</strong></td>
+      <td style="text-align:center;">:</td>
+      <td><span id="amount-words">ZERO RUPEES ONLY</span></td>
+    </tr>
+  </table>
+</div>
+
+<!-- Wrapper to keep totals and bank details together -->
+<div class="footer-section" style="page-break-inside: avoid;">
+<table style="width:100%; border:1px solid #bbb; border-collapse:collapse; margin-top:0; margin-bottom:8px;">
+  <tr>
+    <td style="width:40%; font-weight:bold; background:#f7f7f7; border:1px solid #bbb;">Total (After Tax)</td>
+    <td style="font-weight:bold; font-size:1.1em; border:1px solid #bbb;">
+      ₹<span id="grand-total-bold" style="font-weight:bold;">0.00</span>
+    </td>
+  </tr>
+  <tr>
+    <td style="font-weight:bold; background:#f7f7f7; border:1px solid #bbb;">Amount In Words</td>
+    <td style="font-weight:bold; font-size:1.1em; border:1px solid #bbb;">
+      <span id="amount-words-bold" style="font-weight:bold;">ZERO RUPEES ONLY</span>
+    </td>
+  </tr>
+</table>
+
+<div class="bank-details" style="width:100%; max-width:none; margin-top:8px; margin-bottom:0;">
+  <table style="width:100%; border:1px solid #bbb; border-collapse:collapse; font-size:1em;">
+    <tr>
+      <th colspan="2" style="background:#f7f7f7; text-align:left; padding:4px 8px; border:1px solid #bbb;">Bank Details</th>
+    </tr>
+    <tr>
+      <td style="padding:2px 6px; border:1px solid #bbb; width:30%;">Bank Name</td>
+      <td style="padding:2px 6px; border:1px solid #bbb;">Axis Bank Ltd</td>
+    </tr>
+    <tr>
+      <td style="padding:2px 6px; border:1px solid #bbb;">Holder Name</td>
+      <td style="padding:2px 6px; border:1px solid #bbb;">BISMILLA HYDRALICS WORKS</td>
+    </tr>
+    <tr>
+      <td style="padding:2px 6px; border:1px solid #bbb;">A/C Number</td>
+      <td style="padding:2px 6px; border:1px solid #bbb;">919020083297697</td>
+    </tr>
+    <tr>
+      <td style="padding:2px 6px; border:1px solid #bbb;">IFSC Code</td>
+      <td style="padding:2px 6px; border:1px solid #bbb;">UTIB0002610</td>
+    </tr>
+    <tr>
+      <td style="padding:2px 6px; border:1px solid #bbb;">Branch</td>
+      <td style="padding:2px 6px; border:1px solid #bbb;">Markapur</td>
+    </tr>
+  </table>
+</div>
+</div>
+<!-- End footer wrapper -->
+</div>
+
+<script src="ocr.js?v=3.3"></script>
+<script src="script.js?v=3.6"></script>
+<script type="module" src="firebase-data.js?v=3.5"></script>
+</body>
+</html>

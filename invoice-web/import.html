@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Import Old Invoices</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <link rel="icon" href="favicon.png">
+  <style>
+    body { font-family: Arial, sans-serif; margin: 0; padding: 16px; background: #f2f6f5; color: #15302e; }
+    .card { max-width: 560px; margin: 24px auto; background: #fff; border-radius: 12px; padding: 24px; box-shadow: 0 4px 16px rgba(0,0,0,0.08); }
+    h1 { font-size: 22px; color: #0e5e5a; margin-top: 0; }
+    p { line-height: 1.5; }
+    button { padding: 12px 20px; font-size: 16px; font-weight: bold; color: #fff; background: #0e5e5a; border: none; border-radius: 6px; cursor: pointer; }
+    button:disabled { opacity: 0.5; cursor: default; }
+    .box { margin: 16px 0; padding: 12px 14px; border-radius: 8px; background: #e3f1ef; }
+    .error { color: #d9342b; font-weight: bold; }
+    .success { color: #13894f; font-weight: bold; }
+    a { color: #0e5e5a; }
+    input[type="file"] { margin: 8px 0 16px; font-size: 15px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Import old invoices</h1>
+    <p>One-time step: copies the invoices and customers from the old website into this website.
+      Old invoices are kept as history only. They are <strong>not</strong> added to the ledger,
+      so no customer balance changes. Invoices that are already here are skipped, so running it twice is safe.</p>
+
+    <div id="status" class="box">Checking login...</div>
+
+    <div id="step-file" style="display: none;">
+      <p><strong>1.</strong> Choose the file <code>old-invoices-export.json</code>
+        (in the <em>invoice-main</em> folder on the Desktop):</p>
+      <input type="file" id="file" accept=".json,application/json">
+      <div id="preview"></div>
+      <button id="import-btn" disabled>Import</button>
+    </div>
+    <p style="margin-top: 24px;"><a href="./">← Back to the invoice page</a></p>
+  </div>
+
+  <script>
+    const statusEl = document.getElementById('status');
+    let data = null;
+
+    function setStatus(html, cls) {
+      statusEl.className = 'box ' + (cls || '');
+      statusEl.innerHTML = html;
+    }
+
+    window.addEventListener('invoicedb-auth', (event) => {
+      if (!event.detail.user) {
+        setStatus('Please <a href="./">log in on the invoice page</a> first, then come back here.', 'error');
+        document.getElementById('step-file').style.display = 'none';
+        return;
+      }
+      setStatus('Logged in as <strong></strong>.');
+      statusEl.querySelector('strong').textContent = event.detail.user.email || '';
+      document.getElementById('step-file').style.display = 'block';
+    });
+
+    document.getElementById('file').addEventListener('change', async (event) => {
+      const preview = document.getElementById('preview');
+      const button = document.getElementById('import-btn');
+      button.disabled = true;
+      preview.textContent = 'Reading the file...';
+      try {
+        const text = await event.target.files[0].text();
+        data = JSON.parse(text);
+        if (!Array.isArray(data.invoices)) throw new Error('This is not the old-invoices export file.');
+        const plan = await window.InvoiceDB.planImport(data);
+        preview.className = 'box';
+        preview.innerHTML =
+          `<strong>${plan.invoicesToImport}</strong> invoices will be imported` +
+          (plan.invoicesAlreadyThere ? ` (${plan.invoicesAlreadyThere} already here: skipped)` : '') +
+          `<br><strong>${plan.customersToCreate}</strong> new customers will be added to the customer list` +
+          `<br><strong>${plan.customersToUpdate}</strong> existing customers get their missing address/GSTIN filled in`;
+        button.disabled = plan.invoicesToImport === 0 && plan.customersToCreate === 0 && plan.customersToUpdate === 0;
+        if (button.disabled) preview.innerHTML += '<br><br><span class="success">Nothing left to import.</span>';
+      } catch (error) {
+        preview.className = 'box error';
+        preview.textContent = 'Could not read the file: ' + (error.message || error);
+      }
+    });
+
+    document.getElementById('import-btn').addEventListener('click', async () => {
+      const button = document.getElementById('import-btn');
+      if (!data) return;
+      button.disabled = true;
+      button.textContent = 'Importing...';
+      try {
+        const result = await window.InvoiceDB.importOldData(data);
+        setStatus(
+          `Done! Imported <strong>${result.invoicesImported}</strong> invoices, added <strong>${result.customersCreated}</strong> customers, ` +
+          `updated <strong>${result.customersUpdated}</strong> customers. ` +
+          `They are in "Load Old Invoice" now. <a href="./">Open the invoice page</a>`,
+          'success'
+        );
+        document.getElementById('step-file').style.display = 'none';
+      } catch (error) {
+        setStatus('Import failed: ' + (error.message || error) + '. Nothing is lost: you can try again.', 'error');
+        button.disabled = false;
+        button.textContent = 'Import';
+      }
+    });
+
+    setTimeout(() => {
+      if (!window.InvoiceDB || !window.InvoiceDB.authResolved) {
+        setStatus('Could not connect to the server. Please check the internet connection and reload.', 'error');
+      }
+    }, 20000);
+  </script>
+  <script type="module" src="firebase-data.js?v=3.5"></script>
+</body>
+</html>
