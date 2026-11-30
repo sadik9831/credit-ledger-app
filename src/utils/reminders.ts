@@ -38,17 +38,21 @@ const readableDate = (raw: any): string => {
 };
 
 /**
- * Amounts: "5,037.19", "1", "6" — no "₹ + figure" anywhere: WhatsApp turns those into its own
- * payment option. The reminder only reminds; it names the PhonePe / Google Pay number to pay to.
+ * Amounts in the Indian style "5,037.19/-", "4/-" — no "₹ + figure" anywhere: WhatsApp turns those
+ * into its own payment option. The reminder only reminds; it names the PhonePe / GPay number.
  */
-const plainAmount = (n: number) => {
+const amountText = (n: number) => {
   const rounded = Math.round(n * 100) / 100;
   const whole = Number.isInteger(rounded);
-  return rounded.toLocaleString('en-IN', {
+  const figure = rounded.toLocaleString('en-IN', {
     minimumFractionDigits: whole ? 0 : 2,
     maximumFractionDigits: whole ? 0 : 2,
   });
+  return `${figure}/-`;
 };
+
+/** "Credit Purchase" is what the app writes when no description was typed: not shown. */
+const isDefaultDescription = (text?: string) => /^(credit purchase|credit|udhar)?$/i.test((text || '').trim());
 
 /** Long descriptions are cut at a word ("Invoice … (Hydraulic hose 1/2…"). */
 const shortText = (text: string, max = 48) => {
@@ -79,7 +83,7 @@ export function buildReminderMessage(
 
   let msg = `Namaste ${displayName},\n\n`;
   msg += `This is a gentle payment reminder from ${bold(shop)}.\n\n`;
-  msg += `💰 ${bold(`Balance due: ${plainAmount(Math.abs(balance))} rupees`)}\n`;
+  msg += `💰 ${bold(`Balance due: ${amountText(Math.abs(balance))}`)}\n`;
 
   if (transactions.length > 0) {
     // What is still unpaid on each bill (payments are matched to bills, oldest bill first)
@@ -94,12 +98,15 @@ export function buildReminderMessage(
         const bill = Number(t.amount) || 0;
         const left = remaining[t.id as string];
         const date = readableDate(t.date);
-        const desc = shortText(t.description) || 'Credit purchase';
-        msg += `${index + 1}. ${date ? `${date} · ` : ''}${desc}\n`;
-        msg +=
+        const desc = isDefaultDescription(t.description) ? '' : shortText(t.description);
+        const amounts =
           left < bill - 0.005
-            ? `     Bill ${plainAmount(bill)} · Paid ${plainAmount(bill - left)} · Due ${bold(plainAmount(left))}\n`
-            : `     Due ${bold(plainAmount(left))}\n`;
+            ? `Bill ${amountText(bill)} · Paid ${amountText(bill - left)} · Due ${bold(amountText(left))}`
+            : `Due ${bold(amountText(left))}`;
+        // With a description: description on the first line, amounts below; without: one line
+        msg += desc
+          ? `${index + 1}. ${date ? `${date} · ` : ''}${desc}\n     ${amounts}\n`
+          : `${index + 1}. ${date ? `${date} · ` : ''}${amounts}\n`;
       });
       if (openBills.length > MAX_BILLS) {
         msg += `     (+ ${openBills.length - MAX_BILLS} more pending bills)\n`;
@@ -114,14 +121,14 @@ export function buildReminderMessage(
       msg += `\n✅ ${bold('Payments received')}\n`;
       recentPayments.forEach((t) => {
         const date = readableDate(t.date);
-        msg += `• ${date ? `${date}: ` : ''}${plainAmount(Number(t.amount) || 0)}\n`;
+        msg += `• ${date ? `${date}: ` : ''}${amountText(Number(t.amount) || 0)}\n`;
       });
     }
   }
 
   const payTo = (paymentNumber || '').trim();
   if (payTo) {
-    msg += `\n📲 You can pay by PhonePe / Google Pay to ${bold(payTo)}\n`;
+    msg += `\n📲 PhonePe / GPay: ${bold(payTo)}\n`;
   }
 
   msg += `\nKindly pay at your earliest convenience. Thank you 🙏\n${bold(shop)}`;
