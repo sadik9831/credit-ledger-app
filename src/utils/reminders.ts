@@ -1,5 +1,5 @@
 import { Linking, Alert, Platform } from 'react-native';
-import { formatDate, getTransactionTimestamp } from './dateFilters';
+import { getTransactionTimestamp } from './dateFilters';
 import { getCreditRemainingBalances } from './partialPayments';
 import { GST_INVOICE_SITE } from './gstInvoice';
 
@@ -27,17 +27,40 @@ const MAX_BILLS = 8;
 /** Recent payments listed in a reminder. */
 const MAX_PAYMENTS = 2;
 
-/**
- * No amount is written as "₹ + figure": WhatsApp turns those into its own payment option, which
- * does not pay to the shop's UPI ID. The one way to pay is the payment link (payUpiLink).
- */
-const plainAmount = (n: number) =>
-  (Math.round(n * 100) / 100).toLocaleString('en-IN', { maximumFractionDigits: 2 });
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
-const shortText = (text: string, max = 40) => {
-  const t = (text || '').replace(/\s+/g, ' ').trim();
-  return t.length > max ? `${t.slice(0, max - 1).trimEnd()}…` : t;
+/** "30 Nov 2026" (easier to read in a message than 30/11/2026). */
+const readableDate = (raw: any): string => {
+  const ms = getTransactionTimestamp(raw);
+  if (!ms) return '';
+  const d = new Date(ms);
+  return `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}`;
 };
+
+/**
+ * Amounts: "5,037.19", "1", "6" — no "₹ + figure" anywhere: WhatsApp turns those into its own
+ * payment option, which does not pay to the shop's UPI ID. The one way to pay is the payment link.
+ */
+const plainAmount = (n: number) => {
+  const rounded = Math.round(n * 100) / 100;
+  const whole = Number.isInteger(rounded);
+  return rounded.toLocaleString('en-IN', {
+    minimumFractionDigits: whole ? 0 : 2,
+    maximumFractionDigits: whole ? 0 : 2,
+  });
+};
+
+/** Long descriptions are cut at a word ("Invoice … (Hydraulic hose 1/2…"). */
+const shortText = (text: string, max = 48) => {
+  const t = (text || '').replace(/\s+/g, ' ').trim();
+  if (t.length <= max) return t;
+  const cut = t.slice(0, max - 1);
+  const space = cut.lastIndexOf(' ');
+  return `${(space > max * 0.6 ? cut.slice(0, space) : cut).trimEnd()}…`;
+};
+
+/** Text for a link: spaces as "+" (shorter and easier to read than %20). */
+const linkText = (text: string) => encodeURIComponent(text).replace(/%20/g, '+');
 
 /**
  * Link to the payment page (invoice-web/pay.html): it opens the customer's UPI app with the shop's
@@ -45,35 +68,33 @@ const shortText = (text: string, max = 40) => {
  */
 export function payUpiLink(upiId: string, businessName: string, amount: number, note: string): string {
   const parts = [`pa=${encodeURIComponent(upiId.trim()).replace('%40', '@')}`];
-  if (businessName.trim()) parts.push(`pn=${encodeURIComponent(businessName.trim().slice(0, 40))}`);
   if (amount > 0) parts.push(`am=${(Math.round(amount * 100) / 100).toFixed(2)}`);
-  if (note.trim()) parts.push(`tn=${encodeURIComponent(note.trim().slice(0, 40))}`);
+  if (businessName.trim()) parts.push(`pn=${linkText(businessName.trim().slice(0, 40))}`);
+  if (note.trim()) parts.push(`tn=${linkText(note.trim().slice(0, 40))}`);
   return `${GST_INVOICE_SITE}pay?${parts.join('&')}`;
 }
 
 /**
  * Builds a polite payment reminder:
- *  - the total due, with a payment link to the shop's UPI ID (when one is set in Settings),
- *  - only the bills that are still unpaid (what is left on each, oldest first) — cleared bills are not listed,
- *  - the last one or two payments received.
+ *  - the balance due,
+ *  - only the bills that are still unpaid (oldest first; part-paid ones show bill / paid / due),
+ *  - the last one or two payments received,
+ *  - a payment link to the shop's UPI ID (when one is set in Settings).
+ * WhatsApp formatting (*bold*) is left out for SMS.
  */
-export function buildReminderMessage({
-  customerName,
-  place,
-  balance,
-  businessName = 'Our Business',
-  upiId,
-  transactions = [],
-}: ReminderParams): string {
-  const displayName = customerName ? `${customerName}${place ? ` (${place})` : ''}` : 'Customer';
+export function buildReminderMessage(
+  { customerName, place, balance, businessName = 'Our Business', upiId, transactions = [] }: ReminderParams,
+  options: { forSms?: boolean } = {}
+): string {
+  // Bold needs the text right next to the stars ("*Shop*", not "*Shop *")
+  const bold = (text: string) => (options.forSms ? text.trim() : `*${text.trim()}*`);
+  const shop = (businessName || '').replace(/\s+/g, ' ').trim() || 'Our Business';
+  const name = (customerName || '').trim();
+  const displayName = name ? `${name}${place && place.trim() ? ` (${place.trim()})` : ''}` : 'Customer';
 
   let msg = `Namaste ${displayName},\n\n`;
-  msg += `This is a gentle payment reminder from *${businessName}*.\n\n`;
-  msg += `💰 *Total Due (₹): ${plainAmount(Math.abs(balance))}*\n`;
-  const hasUpi = !!(upiId && upiId.trim());
-  if (hasUpi && balance > 0) {
-    msg += `👉 *Tap to pay by UPI:*\n${payUpiLink(upiId as string, businessName, balance, `Payment by ${customerName || 'customer'}`)}\n`;
-  }
+  msg += `This is a gentle payment reminder from ${bold(shop)}.\n\n`;
+  msg += `💰 ${bold(`Balance due: ${plainAmount(Math.abs(balance))} rupees`)}\n`;
 
   if (transactions.length > 0) {
     // What is still unpaid on each bill (payments are matched to bills, oldest bill first)
@@ -83,17 +104,20 @@ export function buildReminderMessage({
       .sort((a, b) => getTransactionTimestamp(a) - getTransactionTimestamp(b));
 
     if (openBills.length > 0) {
-      msg += `\n📋 *Pending bills* (amounts in rupees)\n`;
-      openBills.slice(0, MAX_BILLS).forEach((t) => {
+      msg += `\n🧾 ${bold('Pending bills')}\n`;
+      openBills.slice(0, MAX_BILLS).forEach((t, index) => {
+        const bill = Number(t.amount) || 0;
         const left = remaining[t.id as string];
-        const d = formatDate(t.date);
+        const date = readableDate(t.date);
         const desc = shortText(t.description) || 'Credit purchase';
-        const partlyPaid = left < (Number(t.amount) || 0) - 0.005;
-        msg += `• ${d !== '—' ? `${d} · ` : ''}${desc} — *${plainAmount(left)}*`;
-        msg += partlyPaid ? ` due (bill ${plainAmount(Number(t.amount) || 0)})\n` : '\n';
+        msg += `${index + 1}. ${date ? `${date} · ` : ''}${desc}\n`;
+        msg +=
+          left < bill - 0.005
+            ? `     Bill ${plainAmount(bill)} · Paid ${plainAmount(bill - left)} · Due ${bold(plainAmount(left))}\n`
+            : `     Due ${bold(plainAmount(left))}\n`;
       });
       if (openBills.length > MAX_BILLS) {
-        msg += `  _(+ ${openBills.length - MAX_BILLS} more pending bills)_\n`;
+        msg += `     (+ ${openBills.length - MAX_BILLS} more pending bills)\n`;
       }
     }
 
@@ -102,22 +126,26 @@ export function buildReminderMessage({
       .sort((a, b) => getTransactionTimestamp(b) - getTransactionTimestamp(a))
       .slice(0, MAX_PAYMENTS);
     if (recentPayments.length > 0) {
-      msg += `\n✅ *Recent payments received*\n`;
+      msg += `\n✅ ${bold('Payments received')}\n`;
       recentPayments.forEach((t) => {
-        const d = formatDate(t.date);
-        msg += `• ${d !== '—' ? `${d} — ` : ''}${plainAmount(Number(t.amount) || 0)}\n`;
+        const date = readableDate(t.date);
+        msg += `• ${date ? `${date}: ` : ''}${plainAmount(Number(t.amount) || 0)}\n`;
       });
     }
   }
 
-  msg += `\nKindly arrange to clear the pending balance at your earliest convenience.\n`;
-
-  if (hasUpi) {
-    msg += `\n💳 *UPI ID:* \`${(upiId as string).trim()}\`\n`;
-    msg += `_(Google Pay, PhonePe, Paytm or BHIM)_\n`;
+  const upi = (upiId || '').trim();
+  if (upi) {
+    if (balance > 0) {
+      msg += `\n👉 ${bold('Tap the link to pay by UPI')}\n`;
+      msg += `${payUpiLink(upi, shop, balance, name ? `Payment by ${name}` : 'Payment')}\n`;
+      msg += `Or pay to UPI ID: ${upi}\n`;
+    } else {
+      msg += `\nUPI ID: ${upi}\n`;
+    }
   }
 
-  msg += `\nThank you for your valued business! 🙏\n*— ${businessName}*`;
+  msg += `\nKindly pay at your earliest convenience. Thank you 🙏\n${bold(shop)}`;
   return msg;
 }
 
@@ -180,7 +208,7 @@ export async function sendWhatsAppReminder(params: ReminderParams): Promise<bool
  * Sends an SMS reminder.
  */
 export async function sendSmsReminder(params: ReminderParams): Promise<boolean> {
-  const message = buildReminderMessage(params);
+  const message = buildReminderMessage(params, { forSms: true });
   const phone = cleanPhoneNumber(params.phone);
   const encodedBody = encodeURIComponent(message);
 
