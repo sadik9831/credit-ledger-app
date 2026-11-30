@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="robots" content="noindex">
+  <title>Pay by UPI</title>
+  <link rel="icon" href="favicon.png">
+  <!-- Payment page opened from the WhatsApp / SMS reminder sent by the Credit Ledger app.
+       The link carries the shop's UPI ID (pa), name (pn), amount (am) and a note (tn);
+       this page opens the customer's UPI app with them, or shows a QR code / the UPI ID. -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
+  <style>
+    :root { --teal: #0e5e5a; --soft: #e6f2f1; --line: #d5e3e1; --muted: #5e716f; }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 16px; font-family: Arial, sans-serif; background: #eef3f2; color: #1e293b; }
+    .card { max-width: 420px; margin: 0 auto; background: #fff; border: 1px solid var(--line); border-radius: 16px; padding: 22px 18px; text-align: center; box-shadow: 0 2px 10px rgba(14, 94, 90, 0.08); }
+    .to { font-size: 14px; color: var(--muted); margin: 0; }
+    .shop { font-size: 20px; font-weight: bold; color: var(--teal); margin: 4px 0 14px; overflow-wrap: anywhere; }
+    .amount { font-size: 36px; font-weight: bold; margin: 0 0 4px; }
+    .note { font-size: 13px; color: var(--muted); margin: 0 0 18px; overflow-wrap: anywhere; }
+    .pay-btn { display: block; width: 100%; padding: 16px; font-size: 18px; font-weight: bold; color: #fff; background: var(--teal); border: none; border-radius: 12px; text-decoration: none; }
+    .apps { font-size: 12px; color: var(--muted); margin: 6px 0 0; }
+    .ios-apps { display: none; gap: 8px; margin-top: 10px; }
+    .ios-apps a { flex: 1; padding: 10px 6px; font-size: 13px; font-weight: bold; color: var(--teal); background: var(--soft); border-radius: 10px; text-decoration: none; }
+    .section { margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--line); }
+    .label { font-size: 13px; color: var(--muted); margin: 0 0 8px; }
+    .upi-row { display: flex; gap: 8px; align-items: center; justify-content: center; flex-wrap: wrap; }
+    .upi-id { font-family: monospace; font-size: 16px; font-weight: bold; padding: 8px 10px; background: var(--soft); border-radius: 8px; overflow-wrap: anywhere; }
+    .copy-btn { padding: 8px 12px; font-size: 14px; font-weight: bold; color: var(--teal); background: #fff; border: 1px solid var(--teal); border-radius: 8px; }
+    #qr svg { width: 220px; height: 220px; }
+    .help { font-size: 12px; color: var(--muted); margin: 18px 0 0; line-height: 1.5; }
+    .error { color: #b3261e; font-weight: bold; }
+  </style>
+</head>
+<body>
+  <div class="card" id="card">
+    <p class="to">Pay to</p>
+    <p class="shop" id="shop"></p>
+    <p class="amount" id="amount"></p>
+    <p class="note" id="note"></p>
+
+    <a class="pay-btn" id="pay-btn" href="#">Pay with UPI app</a>
+    <p class="apps">Google Pay · PhonePe · Paytm · BHIM · any UPI app</p>
+    <div class="ios-apps" id="ios-apps">
+      <a id="gpay" href="#">Google Pay</a>
+      <a id="phonepe" href="#">PhonePe</a>
+      <a id="paytm" href="#">Paytm</a>
+    </div>
+
+    <div class="section">
+      <p class="label">Paying from another phone? Scan this QR code</p>
+      <div id="qr"></div>
+    </div>
+
+    <div class="section">
+      <p class="label">Or pay to this UPI ID</p>
+      <div class="upi-row">
+        <span class="upi-id" id="upi-id"></span>
+        <button type="button" class="copy-btn" id="copy-btn">Copy</button>
+      </div>
+    </div>
+
+    <p class="help">Please check the name shown in your UPI app before paying.<br>After paying, you can send the payment screenshot on WhatsApp.</p>
+  </div>
+
+  <script>
+    (function () {
+      const params = new URLSearchParams(location.search);
+      const pa = (params.get('pa') || '').trim();
+      const pn = (params.get('pn') || '').trim().slice(0, 60);
+      const tn = (params.get('tn') || '').trim().slice(0, 60);
+      const amount = Math.round((parseFloat(params.get('am')) || 0) * 100) / 100;
+      const card = document.getElementById('card');
+
+      // A UPI ID looks like name@bank
+      if (!/^[A-Za-z0-9._-]{2,256}@[A-Za-z][A-Za-z0-9.-]{1,64}$/.test(pa)) {
+        card.innerHTML = '<p class="error">This payment link is not complete. Please ask the shop for a new one.</p>';
+        return;
+      }
+
+      const query = ['pa=' + encodeURIComponent(pa).replace('%40', '@')];
+      if (pn) query.push('pn=' + encodeURIComponent(pn));
+      if (amount > 0) query.push('am=' + amount.toFixed(2));
+      query.push('cu=INR');
+      if (tn) query.push('tn=' + encodeURIComponent(tn));
+      const qs = query.join('&');
+      const upiUrl = 'upi://pay?' + qs;
+
+      document.getElementById('shop').textContent = pn || pa;
+      document.getElementById('amount').textContent =
+        amount > 0 ? '₹' + amount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '';
+      document.getElementById('note').textContent = tn;
+      document.getElementById('upi-id').textContent = pa;
+      document.getElementById('pay-btn').href = upiUrl;
+      if (amount > 0) {
+        document.getElementById('pay-btn').textContent =
+          'Pay ₹' + amount.toLocaleString('en-IN', { maximumFractionDigits: 2 }) + ' with UPI app';
+      }
+
+      // iPhone: each UPI app has its own link
+      const isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent);
+      if (isIOS) {
+        document.getElementById('ios-apps').style.display = 'flex';
+        document.getElementById('gpay').href = 'gpay://upi/pay?' + qs;
+        document.getElementById('phonepe').href = 'phonepe://pay?' + qs;
+        document.getElementById('paytm').href = 'paytmmp://pay?' + qs;
+      }
+
+      // QR code (for paying from another phone, or "scan from gallery")
+      try {
+        const qr = qrcode(0, 'M');
+        qr.addData(upiUrl);
+        qr.make();
+        document.getElementById('qr').innerHTML = qr.createSvgTag({ cellSize: 6, margin: 2, scalable: true });
+      } catch (error) {
+        document.getElementById('qr').textContent = 'QR code not available.';
+      }
+
+      document.getElementById('copy-btn').addEventListener('click', async function () {
+        try {
+          await navigator.clipboard.writeText(pa);
+        } catch (error) {
+          const range = document.createRange();
+          range.selectNodeContents(document.getElementById('upi-id'));
+          const selection = window.getSelection();
+          selection.removeAllRanges();
+          selection.addRange(range);
+          document.execCommand('copy');
+        }
+        this.textContent = 'Copied ✓';
+      });
+
+      // Android: open the UPI app straight away (the button stays for a second try)
+      if (/Android/i.test(navigator.userAgent) && !isIOS) {
+        setTimeout(function () { location.href = upiUrl; }, 300);
+      }
+    })();
+  </script>
+</body>
+</html>

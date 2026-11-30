@@ -1,6 +1,7 @@
 import { Linking, Alert, Platform } from 'react-native';
 import { formatDate, getTransactionTimestamp } from './dateFilters';
 import { getCreditRemainingBalances } from './partialPayments';
+import { GST_INVOICE_SITE } from './gstInvoice';
 
 export interface ReminderTransactionItem {
   id?: string;
@@ -27,8 +28,8 @@ const MAX_BILLS = 8;
 const MAX_PAYMENTS = 2;
 
 /**
- * Amounts in the bill and payment lines are written WITHOUT the ₹ sign. WhatsApp turns "₹ + amount"
- * into a tappable payment link, so only the Total Due carries the ₹ sign: the one amount to pay.
+ * No amount is written as "₹ + figure": WhatsApp turns those into its own payment option, which
+ * does not pay to the shop's UPI ID. The one way to pay is the payment link (payUpiLink).
  */
 const plainAmount = (n: number) =>
   (Math.round(n * 100) / 100).toLocaleString('en-IN', { maximumFractionDigits: 2 });
@@ -39,8 +40,20 @@ const shortText = (text: string, max = 40) => {
 };
 
 /**
+ * Link to the payment page (invoice-web/pay.html): it opens the customer's UPI app with the shop's
+ * UPI ID and the amount filled in, or shows a QR code / the UPI ID to copy.
+ */
+export function payUpiLink(upiId: string, businessName: string, amount: number, note: string): string {
+  const parts = [`pa=${encodeURIComponent(upiId.trim()).replace('%40', '@')}`];
+  if (businessName.trim()) parts.push(`pn=${encodeURIComponent(businessName.trim().slice(0, 40))}`);
+  if (amount > 0) parts.push(`am=${(Math.round(amount * 100) / 100).toFixed(2)}`);
+  if (note.trim()) parts.push(`tn=${encodeURIComponent(note.trim().slice(0, 40))}`);
+  return `${GST_INVOICE_SITE}pay?${parts.join('&')}`;
+}
+
+/**
  * Builds a polite payment reminder:
- *  - the total due (the only amount with the ₹ sign),
+ *  - the total due, with a payment link to the shop's UPI ID (when one is set in Settings),
  *  - only the bills that are still unpaid (what is left on each, oldest first) — cleared bills are not listed,
  *  - the last one or two payments received.
  */
@@ -56,7 +69,11 @@ export function buildReminderMessage({
 
   let msg = `Namaste ${displayName},\n\n`;
   msg += `This is a gentle payment reminder from *${businessName}*.\n\n`;
-  msg += `💰 *Total Due: ₹${plainAmount(Math.abs(balance))}*\n`;
+  msg += `💰 *Total Due (₹): ${plainAmount(Math.abs(balance))}*\n`;
+  const hasUpi = !!(upiId && upiId.trim());
+  if (hasUpi && balance > 0) {
+    msg += `👉 *Tap to pay by UPI:*\n${payUpiLink(upiId as string, businessName, balance, `Payment by ${customerName || 'customer'}`)}\n`;
+  }
 
   if (transactions.length > 0) {
     // What is still unpaid on each bill (payments are matched to bills, oldest bill first)
@@ -95,8 +112,8 @@ export function buildReminderMessage({
 
   msg += `\nKindly arrange to clear the pending balance at your earliest convenience.\n`;
 
-  if (upiId && upiId.trim()) {
-    msg += `\n💳 *UPI ID:* \`${upiId.trim()}\`\n`;
+  if (hasUpi) {
+    msg += `\n💳 *UPI ID:* \`${(upiId as string).trim()}\`\n`;
     msg += `_(Google Pay, PhonePe, Paytm or BHIM)_\n`;
   }
 
