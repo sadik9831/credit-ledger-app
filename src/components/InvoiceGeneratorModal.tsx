@@ -23,6 +23,7 @@ import { shareNamedPdf } from '../utils/pdfExport';
 import { toTitleCase } from '../utils/textFormatting';
 import { CUSTOMER_LEDGER } from '../utils/ledgerSync';
 import { saveInBackground, previewPartyBalance } from '../utils/offlineWrites';
+import { calculateInvoice, round2, type InvoiceLine } from '../utils/invoiceMath';
 
 export interface InvoiceItem {
   id: string;
@@ -136,6 +137,8 @@ export function InvoiceGeneratorModal({
   const [discount, setDiscount] = useState('');
   const [discountType, setDiscountType] = useState<'percent' | 'rupees'>('percent');
   const [taxPercent, setTaxPercent] = useState('');
+  // Prices typed are MRP (GST included); the price before GST is worked out
+  const [pricesIncludeTax, setPricesIncludeTax] = useState(false);
   const [notes, setNotes] = useState('Payment is due within 15 days. Thank you for your business!');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [loadingInvoiceNo, setLoadingInvoiceNo] = useState(false);
@@ -168,6 +171,7 @@ export function InvoiceGeneratorModal({
       setItems([{ id: '1', name: '', quantity: '1', price: '' }]);
       setDiscount('');
       setTaxPercent('');
+      setPricesIncludeTax(false);
     });
 
     // Fetch next sequential invoice number from existing transactions
@@ -219,21 +223,13 @@ export function InvoiceGeneratorModal({
     );
   };
 
-  const calculateSubtotal = () => {
-    return items.reduce((acc, item) => {
-      const q = parseFloat(item.quantity) || 0;
-      const p = parseFloat(item.price) || 0;
-      return acc + q * p;
-    }, 0);
-  };
-
-  const subtotal = calculateSubtotal();
-  const tax = (subtotal * (parseFloat(taxPercent) || 0)) / 100;
-  const discountNum = parseFloat(discount) || 0;
-  const discountVal = discountType === 'percent'
-    ? (subtotal * discountNum) / 100
-    : discountNum;
-  const grandTotal = Math.max(0, subtotal + tax - discountVal);
+  const { lines, subtotal, tax, taxRate, inclusive, discountVal, grandTotal } = calculateInvoice(
+    items,
+    taxPercent,
+    pricesIncludeTax,
+    discount,
+    discountType
+  );
 
   // Filter customers for dropdown search
   const filteredCustomers = customers.filter((c) => {
@@ -268,7 +264,7 @@ export function InvoiceGeneratorModal({
     }
 
     const validItems = items.filter((i) => i.name.trim() && (parseFloat(i.price) || 0) > 0);
-    if (validItems.length === 0) {
+    if (lines.length === 0) {
       Alert.alert('Required', 'Please add at least one item with a valid price.');
       return;
     }
@@ -304,16 +300,7 @@ export function InvoiceGeneratorModal({
         }
       }
 
-      const lineItemsData = validItems.map((item) => {
-        const q = parseFloat(item.quantity) || 1;
-        const p = parseFloat(item.price) || 0;
-        return {
-          name: item.name.trim(),
-          quantity: q,
-          price: p,
-          total: q * p,
-        };
-      });
+      const lineItemsData = lines;
 
       const now = new Date();
       // DD/MM/YYYY input → Date (keeps the current time of day so same-day entries sort correctly)
@@ -334,7 +321,8 @@ export function InvoiceGeneratorModal({
           items: lineItemsData,
           subtotal,
           tax,
-          taxPercent: parseFloat(taxPercent) || 0,
+          taxPercent: taxRate,
+          ...(inclusive ? { pricesIncludeTax: true } : {}),
           discount: discountVal,
           grandTotal,
           notes: notes.trim(),
@@ -355,7 +343,7 @@ export function InvoiceGeneratorModal({
 
       // If optional print was explicitly tapped
       if (alsoPrint) {
-        await printInvoicePDF(validItems);
+        await printInvoicePDF(lines);
       }
 
       Alert.alert(
@@ -371,13 +359,13 @@ export function InvoiceGeneratorModal({
     }
   };
 
-  const printInvoicePDF = async (validItems: InvoiceItem[]) => {
+  const printInvoicePDF = async (invoiceLines: InvoiceLine[]) => {
     try {
-      const itemsHtml = validItems
+      const itemsHtml = invoiceLines
         .map((item, idx) => {
-          const q = parseFloat(item.quantity) || 1;
-          const p = parseFloat(item.price) || 0;
-          const total = q * p;
+          const q = item.quantity;
+          const p = item.price;
+          const total = item.total;
           return `
             <tr>
               <td style="padding: 10px; border-bottom: 1px solid #E2E8F0; text-align: center;">${idx + 1}</td>
@@ -467,6 +455,8 @@ export function InvoiceGeneratorModal({
                 ${itemsHtml}
               </tbody>
             </table>
+
+            ${inclusive ? `<p style="font-size: 11px; color: #64748B; margin: -12px 0 16px;">Prices shown before GST (MRP includes ${taxRate}% GST).</p>` : ''}
 
             <table class="totals-table">
               <tr>
@@ -833,7 +823,7 @@ export function InvoiceGeneratorModal({
                         styles.input,
                         { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
                       ]}
-                      placeholder="Unit Price (₹)"
+                      placeholder={inclusive ? 'MRP incl. GST (₹)' : 'Unit Price (₹)'}
                       keyboardType="decimal-pad"
                       value={item.price}
                       onChangeText={(val) => updateItem(item.id, 'price', val)}
@@ -841,6 +831,11 @@ export function InvoiceGeneratorModal({
                     />
                   </View>
                 </View>
+                {inclusive && (parseFloat(item.price) || 0) > 0 ? (
+                  <Text style={{ fontSize: 11, color: colors.textSecondary, marginTop: 2 }}>
+                    = ₹{round2((parseFloat(item.price) || 0) / (1 + taxRate / 100)).toLocaleString('en-IN')} + {taxRate}% GST per piece
+                  </Text>
+                ) : null}
               </View>
             ))}
 
@@ -888,6 +883,33 @@ export function InvoiceGeneratorModal({
               </View>
             </View>
 
+            {/* MRP: prices typed with GST included */}
+            <TouchableOpacity
+              style={[
+                styles.includeTaxRow,
+                {
+                  backgroundColor: pricesIncludeTax ? colors.primarySoft : colors.surfaceSecondary,
+                  borderColor: pricesIncludeTax ? colors.primary : colors.border,
+                },
+              ]}
+              onPress={() => setPricesIncludeTax((v) => !v)}
+              activeOpacity={0.8}
+              accessibilityRole="checkbox"
+              accessibilityState={{ checked: pricesIncludeTax }}
+            >
+              <Text style={{ fontSize: 18, color: colors.primary }}>{pricesIncludeTax ? '☑' : '☐'}</Text>
+              <View style={{ flex: 1 }}>
+                <Text style={{ fontSize: 13, fontWeight: '700', color: colors.text }}>Prices include GST (MRP)</Text>
+                <Text style={{ fontSize: 11, color: colors.textSecondary }}>
+                  {pricesIncludeTax
+                    ? taxRate > 0
+                      ? `Prices typed above include ${taxRate}% GST. The GST is taken out of them.`
+                      : 'Enter the Tax / GST % above.'
+                    : 'Tick when you know only the price with GST (MRP).'}
+                </Text>
+              </View>
+            </TouchableOpacity>
+
             {/* Terms & Notes */}
             <View style={styles.fieldGroup}>
               <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>Invoice Notes / Terms</Text>
@@ -915,6 +937,12 @@ export function InvoiceGeneratorModal({
                 <Text style={{ fontSize: 11, color: colors.textSecondary }}>
                   {items.filter((i) => i.name.trim()).length} line item(s) included
                 </Text>
+                {tax > 0 ? (
+                  <Text style={{ fontSize: 11, color: colors.textSecondary }}>
+                    ₹{round2(subtotal).toLocaleString('en-IN')} + GST ₹{round2(tax).toLocaleString('en-IN')}
+                    {discountVal > 0 ? ` − discount ₹${round2(discountVal).toLocaleString('en-IN')}` : ''}
+                  </Text>
+                ) : null}
               </View>
               <Text style={[styles.totalValue, { color: colors.primary }]}>
                 ₹ {grandTotal.toLocaleString('en-IN')}
@@ -1164,6 +1192,15 @@ const styles = StyleSheet.create({
   itemNumber: {
     fontSize: 12,
     fontWeight: '600',
+  },
+  includeTaxRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: 10,
+    borderRadius: 8,
+    borderWidth: 1,
+    marginBottom: 12,
   },
   totalBox: {
     flexDirection: 'row',

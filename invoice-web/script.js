@@ -139,11 +139,42 @@ async function handleLogout() {
   }
 }
 
+// ============ ERRORS ============
+// Anything that goes wrong is shown at the top of the page (so it can be reported), instead of
+// the page silently half-working.
+
+function showPageError(message) {
+  const text = String(message || '').trim();
+  if (!text || /^Script error\.?$/i.test(text) || /ResizeObserver loop/i.test(text)) return;
+  const box = document.getElementById('page-error');
+  if (!box) return;
+  box.textContent = `⚠ Something went wrong: ${text}. Please reload the page. If it happens again, send a screenshot of this message.`;
+  box.style.display = 'block';
+}
+
+window.addEventListener('error', (event) => showPageError(event.message));
+window.addEventListener('unhandledrejection', (event) => {
+  const reason = event.reason;
+  showPageError(reason && reason.message ? reason.message : String(reason));
+});
+
+/** Runs one start-up step; a failing step is reported but does not stop the others. */
+async function startStep(name, step) {
+  try {
+    await step();
+  } catch (error) {
+    console.error(`Start-up step "${name}" failed:`, error);
+    showPageError(`${name}: ${friendlyError(error)}`);
+  }
+}
+
 // ============ START ============
 
 async function startApp() {
+  document.getElementById('save-pdf-btn').textContent = saveButtonLabel();
+
   // Add one default item row
-  addItem();
+  await startStep('items', () => addItem());
 
   document.getElementById('customer-gstin').addEventListener('input', function () {
     recalculate();
@@ -164,10 +195,12 @@ async function startApp() {
     }
   });
 
-  await Promise.all([fetchInvoiceData(), loadCustomers()]);
-  selectCustomer();
-  preselectCustomerFromLink();
-  updateTaxColumns();
+  await Promise.all([startStep('invoice number', fetchInvoiceData), startStep('customers', loadCustomers)]);
+  await startStep('customer', () => {
+    selectCustomer();
+    preselectCustomerFromLink();
+  });
+  await startStep('tax', () => updateTaxColumns());
 }
 
 /** ?customer=<id> in the link (used when the app opens this page for a customer) selects them. */
@@ -240,8 +273,24 @@ function saveDateEdit() {
   const previousDate = originalDate;
   setInvoiceDate(newDate);
   exitDateEdit();
+  updateNumberForYear(previousDate, newDate);
+}
 
-  // A date in another financial year needs a number from that year's series
+/** The form's date box (always shown on screen) was changed. */
+function onInvoiceDateChange() {
+  if (isDateEditing) return; // the old click-to-edit date handles it
+  const dateInput = document.getElementById('invoice-date');
+  if (!dateInput.value) {
+    dateInput.value = originalDate; // cleared: keep the previous date
+    return;
+  }
+  const previousDate = originalDate;
+  setInvoiceDate(dateInput.value);
+  updateNumberForYear(previousDate, dateInput.value);
+}
+
+/** A date in another financial year needs a number from that year's series. */
+function updateNumberForYear(previousDate, newDate) {
   if (!isEditingMode && previousDate && DB().financialYear(previousDate) !== DB().financialYear(newDate)) {
     const status = document.getElementById('invoice-no-status');
     setStatus(status, 'Loading invoice number for that financial year...', 'loading pdf-hide');
@@ -343,6 +392,15 @@ function addItem(item) {
   tbody.appendChild(row);
   updateSerialNumbers();
   if (!item) recalculate();
+}
+
+/** "+ Add Item" under the item cards: adds a card and puts the cursor in its name box. */
+function addItemFromButton() {
+  addItem();
+  const rows = document.querySelectorAll('#item-body tr');
+  const nameInput = rows[rows.length - 1].children[1].children[0];
+  nameInput.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  nameInput.focus({ preventScroll: true });
 }
 
 function deleteItem(button) {
@@ -790,6 +848,21 @@ async function deliverPdf(blob, fileName, dataUrl) {
   }
 }
 
+/** Covers the screen while the PDF is made and saved (the page briefly switches to the invoice layout). */
+function showBusy(text) {
+  const overlay = document.getElementById('busy-overlay');
+  if (!overlay) return;
+  document.getElementById('busy-text').textContent = text;
+  overlay.style.display = 'flex';
+}
+
+function hideBusy() {
+  const overlay = document.getElementById('busy-overlay');
+  if (overlay) overlay.style.display = 'none';
+}
+
+const saveButtonLabel = () => (IN_APP ? '💾 Save & Share PDF' : '💾 Save & Download PDF');
+
 function downloadBlob(blob, fileName) {
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
@@ -826,7 +899,8 @@ async function renderInvoicePdf(customerName, fileName) {
       el.style.display = 'none';
     });
   }
-  // Typing boxes print as plain figures (no yellow background)
+  // The invoice layout (also on a phone); typing boxes print as plain figures
+  showBusy('Making the PDF…');
   document.body.classList.add('pdf-rendering');
 
   // A clean "Billed To" box for the PDF instead of the form
@@ -889,6 +963,7 @@ async function renderInvoicePdf(customerName, fileName) {
   } finally {
     // Restore the screen
     document.body.classList.remove('pdf-rendering');
+    hideBusy();
     if (discountDisplayPdf) discountDisplayPdf.style.display = 'none';
     pdfBilledToBox.remove();
     if (originalBilledToSection) originalBilledToSection.style.display = '';
@@ -920,7 +995,7 @@ async function generatePDF() {
   const setBusy = (busy, label) => {
     isSaving = busy;
     button.disabled = busy;
-    button.textContent = label || 'Save & Download PDF';
+    button.textContent = label || saveButtonLabel();
   };
   setBusy(true, 'Checking...');
 
@@ -982,6 +1057,7 @@ async function generatePDF() {
     };
 
     setBusy(true, 'Saving...');
+    showBusy('Saving…');
     let result;
     try {
       result = await DB().saveInvoice(invoiceData, {
@@ -989,7 +1065,9 @@ async function generatePDF() {
         paidNow,
         pdf: { dataUrl: pdfDataUrl, name: fileName },
       });
+      hideBusy();
     } catch (error) {
+      hideBusy();
       console.error('Save error:', error);
       if (error && error.code === 'save-timeout') {
         alert(error.message);

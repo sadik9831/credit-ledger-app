@@ -10,8 +10,10 @@ import {
   ScrollView,
   Platform,
   KeyboardAvoidingView,
+  Pressable,
 } from 'react-native';
 import { useState, useEffect, useContext } from 'react';
+import { useLocalSearchParams } from 'expo-router';
 import { db } from '../../firebaseConfig';
 import {
   collection,
@@ -115,6 +117,14 @@ export default function VendorsScreen() {
   const [vendors, setVendors] = useState<Vendor[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedVendor, setSelectedVendor] = useState<Vendor | null>(null);
+
+  // "Vendors" in the menu opens the list, not the vendor seen last (it opens this screen with a new ?list=<time>)
+  const { list: listRequest } = useLocalSearchParams<{ list?: string }>();
+  const [handledListRequest, setHandledListRequest] = useState(listRequest);
+  if (listRequest !== handledListRequest) {
+    setHandledListRequest(listRequest);
+    setSelectedVendor(null);
+  }
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [dateFilter, setDateFilter] = useState<DateRange>('all');
 
@@ -143,6 +153,14 @@ export default function VendorsScreen() {
     invoiceNo: '',
     date: formatDateToDMY(),
   });
+
+  // Closes the transaction window without saving (Cancel, tap outside, or the phone's back button)
+  const closeTransactionModal = () => {
+    setShowTransactionModal(false);
+    setEditingTransactionId(null);
+    setAttachedBill(null);
+    setTransactionData({ type: 'debit', amount: '', description: '', invoiceNo: '', date: formatDateToDMY() });
+  };
 
   // Fetch vendors
   useEffect(() => {
@@ -869,8 +887,18 @@ export default function VendorsScreen() {
         </ScrollView>
 
         {/* Transaction Details Modal */}
-        <Modal visible={viewingTransaction !== null} transparent animationType="fade">
+        <Modal
+          visible={viewingTransaction !== null}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setViewingTransaction(null)}
+        >
           <View style={[styles.modalOverlay, { backgroundColor: colors.modalOverlay }]}>
+            <Pressable
+              style={styles.modalBackdrop}
+              onPress={() => setViewingTransaction(null)}
+              accessibilityLabel="Close transaction details"
+            />
             <View style={[styles.modalContent, styles.detailsModalContent, { backgroundColor: colors.surface }]}>
               {viewingTransaction && (
                 <>
@@ -1334,11 +1362,12 @@ export default function VendorsScreen() {
         </Modal>
 
         {/* Add/Edit Transaction Modal */}
-        <Modal visible={showTransactionModal} transparent animationType="slide">
+        <Modal visible={showTransactionModal} transparent animationType="slide" onRequestClose={closeTransactionModal}>
           <KeyboardAvoidingView
             behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
             style={[styles.modalOverlay, { backgroundColor: colors.modalOverlay }]}
           >
+            <Pressable style={styles.modalBackdrop} onPress={closeTransactionModal} accessibilityLabel="Close" />
             <View style={[styles.modalContent, { backgroundColor: colors.surface, maxHeight: '90%' }]}>
               <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
                 <Text style={[styles.modalTitle, { color: colors.text }]}>
@@ -1456,12 +1485,7 @@ export default function VendorsScreen() {
                 <View style={styles.buttonGroup}>
                   <TouchableOpacity
                     style={[styles.cancelButton, { backgroundColor: colors.surfaceSecondary }]}
-                    onPress={() => {
-                      setShowTransactionModal(false);
-                      setEditingTransactionId(null);
-                      setAttachedBill(null);
-                      setTransactionData({ type: 'debit', amount: '', description: '', invoiceNo: '', date: formatDateToDMY() });
-                    }}
+                    onPress={closeTransactionModal}
                   >
                     <Text style={[styles.cancelButtonText, { color: colors.text }]}>Cancel</Text>
                   </TouchableOpacity>
@@ -1721,6 +1745,14 @@ export default function VendorsScreen() {
 }
 
 const styles = StyleSheet.create({
+  // Tapping outside a window (on the dimmed area) closes it
+  modalBackdrop: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+  },
   container: {
     flex: 1,
   },

@@ -81,9 +81,17 @@ function CustomDrawerContent(props: any) {
                   borderLeftColor: colors.primary,
                 },
               ]}
-              // From the menu the GST invoice opens without a preselected customer
+              // From the menu: the GST invoice opens without a preselected customer, and Customers /
+              // Vendors open their list (not the customer or vendor that was open before)
               onPress={() =>
-                props.navigation.navigate(item.name, item.name === 'gst-invoice' ? { customer: '' } : undefined)
+                props.navigation.navigate(
+                  item.name,
+                  item.name === 'gst-invoice'
+                    ? { customer: '' }
+                    : item.name === 'customers' || item.name === 'vendors'
+                      ? { list: String(Date.now()) }
+                      : undefined
+                )
               }
             >
               <Text style={styles.drawerItemIcon}>{item.icon}</Text>

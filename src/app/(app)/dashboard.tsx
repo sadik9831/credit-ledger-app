@@ -352,7 +352,7 @@ export default function DashboardScreen() {
         {/* Customers Card */}
         <TouchableOpacity
           style={[styles.statCard, { backgroundColor: colors.cardCustomer }]}
-          onPress={() => router.push('/(app)/customers')}
+          onPress={() => router.push({ pathname: '/(app)/customers', params: { list: String(Date.now()) } })}
           activeOpacity={0.8}
         >
           <View style={styles.cardIcon}>

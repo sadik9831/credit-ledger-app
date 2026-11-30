@@ -1,11 +1,14 @@
 import { Linking, Alert, Platform } from 'react-native';
-import { formatDate } from './dateFilters';
+import { formatDate, getTransactionTimestamp } from './dateFilters';
+import { getCreditRemainingBalances } from './partialPayments';
 
 export interface ReminderTransactionItem {
+  id?: string;
   type: string;
   amount: number;
   description: string;
   date?: any;
+  appliedToCredits?: { creditId?: string; amountPaid?: number }[];
 }
 
 export interface ReminderParams {
@@ -18,9 +21,28 @@ export interface ReminderParams {
   transactions?: ReminderTransactionItem[];
 }
 
+/** Bills listed in a reminder (the oldest unpaid ones first); the rest are counted. */
+const MAX_BILLS = 8;
+/** Recent payments listed in a reminder. */
+const MAX_PAYMENTS = 2;
+
 /**
- * Builds a friendly, polite, and wise payment reminder message.
- * Wisely displays recent purchase descriptions, amounts, and payments breakdown.
+ * Amounts in the bill and payment lines are written WITHOUT the ₹ sign. WhatsApp turns "₹ + amount"
+ * into a tappable payment link, so only the Total Due carries the ₹ sign: the one amount to pay.
+ */
+const plainAmount = (n: number) =>
+  (Math.round(n * 100) / 100).toLocaleString('en-IN', { maximumFractionDigits: 2 });
+
+const shortText = (text: string, max = 40) => {
+  const t = (text || '').replace(/\s+/g, ' ').trim();
+  return t.length > max ? `${t.slice(0, max - 1).trimEnd()}…` : t;
+};
+
+/**
+ * Builds a polite payment reminder:
+ *  - the total due (the only amount with the ₹ sign),
+ *  - only the bills that are still unpaid (what is left on each, oldest first) — cleared bills are not listed,
+ *  - the last one or two payments received.
  */
 export function buildReminderMessage({
   customerName,
@@ -30,51 +52,52 @@ export function buildReminderMessage({
   upiId,
   transactions = [],
 }: ReminderParams): string {
-  const formattedBalance = `₹${Math.abs(balance).toLocaleString('en-IN')}`;
   const displayName = customerName ? `${customerName}${place ? ` (${place})` : ''}` : 'Customer';
 
   let msg = `Namaste ${displayName},\n\n`;
   msg += `This is a gentle payment reminder from *${businessName}*.\n\n`;
-  msg += `💰 *Current Net Due:* *${formattedBalance}*\n`;
+  msg += `💰 *Total Due: ₹${plainAmount(Math.abs(balance))}*\n`;
 
-  // Itemized breakdown if transactions are provided
-  if (transactions && transactions.length > 0) {
-    // Sort transactions with newest first
-    const sorted = [...transactions].sort((a, b) => {
-      const aTime = a.date?.seconds || (a.date instanceof Date ? a.date.getTime() / 1000 : 0);
-      const bTime = b.date?.seconds || (b.date instanceof Date ? b.date.getTime() / 1000 : 0);
-      return bTime - aTime;
-    });
+  if (transactions.length > 0) {
+    // What is still unpaid on each bill (payments are matched to bills, oldest bill first)
+    const remaining = getCreditRemainingBalances(transactions);
+    const openBills = transactions
+      .filter((t) => t.type === 'credit' && t.id && (remaining[t.id] ?? 0) > 0.005)
+      .sort((a, b) => getTransactionTimestamp(a) - getTransactionTimestamp(b));
 
-    // Recent credit purchases
-    const recentCredits = sorted.filter((t) => t.type === 'credit').slice(0, 5);
-    const lastPayment = sorted.find((t) => t.type === 'payment');
-
-    if (recentCredits.length > 0) {
-      msg += `\n📋 *Recent Due / Bill Details:*\n`;
-      recentCredits.forEach((t) => {
+    if (openBills.length > 0) {
+      msg += `\n📋 *Pending bills* (amounts in rupees)\n`;
+      openBills.slice(0, MAX_BILLS).forEach((t) => {
+        const left = remaining[t.id as string];
         const d = formatDate(t.date);
-        const desc = t.description ? t.description.trim() : 'Credit Purchase';
-        msg += `• ${d !== '—' ? `${d} - ` : ''}${desc}: ₹${t.amount.toLocaleString('en-IN')}\n`;
+        const desc = shortText(t.description) || 'Credit purchase';
+        const partlyPaid = left < (Number(t.amount) || 0) - 0.005;
+        msg += `• ${d !== '—' ? `${d} · ` : ''}${desc} — *${plainAmount(left)}*`;
+        msg += partlyPaid ? ` due (bill ${plainAmount(Number(t.amount) || 0)})\n` : '\n';
       });
-
-      const totalCredits = sorted.filter((t) => t.type === 'credit').length;
-      if (totalCredits > 5) {
-        msg += `  _(+ ${totalCredits - 5} earlier credit records)_\n`;
+      if (openBills.length > MAX_BILLS) {
+        msg += `  _(+ ${openBills.length - MAX_BILLS} more pending bills)_\n`;
       }
     }
 
-    if (lastPayment) {
-      const pDate = formatDate(lastPayment.date);
-      msg += `\n✅ *Last Payment Recorded:* ₹${lastPayment.amount.toLocaleString('en-IN')}${pDate !== '—' ? ` (${pDate})` : ''}\n`;
+    const recentPayments = transactions
+      .filter((t) => t.type === 'payment')
+      .sort((a, b) => getTransactionTimestamp(b) - getTransactionTimestamp(a))
+      .slice(0, MAX_PAYMENTS);
+    if (recentPayments.length > 0) {
+      msg += `\n✅ *Recent payments received*\n`;
+      recentPayments.forEach((t) => {
+        const d = formatDate(t.date);
+        msg += `• ${d !== '—' ? `${d} — ` : ''}${plainAmount(Number(t.amount) || 0)}\n`;
+      });
     }
   }
 
   msg += `\nKindly arrange to clear the pending balance at your earliest convenience.\n`;
 
   if (upiId && upiId.trim()) {
-    msg += `\n💳 *Direct UPI ID:* \`${upiId.trim()}\`\n`;
-    msg += `_(You can pay via Google Pay, PhonePe, Paytm, or BHIM)_\n`;
+    msg += `\n💳 *UPI ID:* \`${upiId.trim()}\`\n`;
+    msg += `_(Google Pay, PhonePe, Paytm or BHIM)_\n`;
   }
 
   msg += `\nThank you for your valued business! 🙏\n*— ${businessName}*`;

@@ -1012,11 +1012,6 @@ body {
     -webkit-overflow-scrolling: touch;
   }
 
-  @media (max-width: 768px) {
-    .table-scroll .invoice-table {
-      min-width: 680px;
-    }
-  }
 
   @media (max-width: 600px) {
     body {
@@ -1090,3 +1085,502 @@ body {
   body.pdf-rendering .invoice-table th:nth-child(7), body.pdf-rendering .invoice-table td:nth-child(7),
   body.pdf-rendering .invoice-table th:nth-child(8), body.pdf-rendering .invoice-table td:nth-child(8),
   body.pdf-rendering .invoice-table th:nth-child(9), body.pdf-rendering .invoice-table td:nth-child(9) { width: 8% !important; }
+
+  /* ============ Form screen ============
+     On screen the invoice is a form (like "New Invoice" in the app): cards with labelled boxes,
+     one card per item. The rules below apply only while NOT making the PDF. While the PDF is made
+     the body has the class pdf-rendering, none of these rules apply, and the PDF keeps the original
+     invoice layout (title, Billed By, all tax columns, bank details: the .pdf-only parts). */
+
+  .page-error {
+    max-width: 640px;
+    margin: 0 auto 10px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: #fde4e2;
+    border: 1px solid #f5a9a3;
+    color: #b3261e;
+    font-weight: bold;
+    font-size: 14px;
+  }
+
+  body:not(.pdf-rendering) {
+    background: #eef3f2;
+    padding: 10px 10px 24px;
+  }
+
+  body:not(.pdf-rendering) .pdf-only {
+    display: none !important;
+  }
+
+  /* Top tools */
+  .actions.toolbar {
+    max-width: 640px;
+    margin: 0 auto 12px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    background: transparent;
+    text-align: left;
+  }
+
+  .actions.toolbar button {
+    margin: 0;
+    padding: 9px 12px;
+    font-size: 14px;
+    font-weight: 600;
+    color: #0e5e5a;
+    background: #fff;
+    border: 1px solid #b9d3d0;
+    border-radius: 20px;
+  }
+
+  .actions.toolbar button:hover {
+    background: #e6f2f1;
+  }
+
+  .actions.toolbar button.danger {
+    color: #c62828;
+    border-color: #f0b4b4;
+  }
+
+  body:not(.pdf-rendering) .account-bar,
+  body:not(.pdf-rendering) .load-invoice-section {
+    max-width: 640px;
+  }
+
+  body:not(.pdf-rendering) .load-invoice-section {
+    margin: 0 auto 12px;
+    padding: 14px;
+    border-radius: 12px;
+    border-width: 1px;
+  }
+
+  /* The form */
+  body:not(.pdf-rendering) .invoice-box {
+    max-width: 640px;
+    padding: 0;
+    border: none;
+    box-shadow: none;
+    background: transparent;
+  }
+
+  /* Cards: Invoice details, Billed To, Items, Totals */
+  body:not(.pdf-rendering) .flex-space,
+  body:not(.pdf-rendering) .section .boxed-section,
+  body:not(.pdf-rendering) .items-section,
+  body:not(.pdf-rendering) .totals {
+    background: #fff;
+    border: 1px solid #d5e3e1;
+    border-radius: 12px;
+    padding: 14px;
+    margin: 0 0 12px;
+    box-shadow: 0 1px 3px rgba(14, 94, 90, 0.06);
+  }
+
+  body:not(.pdf-rendering) .flex-space::before,
+  body:not(.pdf-rendering) .items-section::before,
+  body:not(.pdf-rendering) .totals::before,
+  body:not(.pdf-rendering) .section .boxed-section h3 {
+    display: block;
+    margin: 0 0 12px;
+    font-size: 16px;
+    font-weight: bold;
+    color: #0e5e5a;
+  }
+
+  body:not(.pdf-rendering) .flex-space::before { content: '🧾 Invoice details'; grid-column: 1 / -1; margin: 0; }
+  body:not(.pdf-rendering) .items-section::before { content: '📦 Items'; }
+  body:not(.pdf-rendering) .totals::before { content: '💰 Totals'; }
+  body:not(.pdf-rendering) .section .boxed-section h3::before { content: '👤 '; }
+
+  /* Labels above the boxes */
+  body:not(.pdf-rendering) .flex-space strong,
+  body:not(.pdf-rendering) .boxed-section label {
+    display: block;
+    font-size: 12px !important;
+    font-weight: 600 !important;
+    color: #5e716f;
+    margin: 0 0 5px !important;
+    letter-spacing: 0.2px;
+  }
+
+  body:not(.pdf-rendering) .flex-space br {
+    display: none;
+  }
+
+  /* The boxes */
+  body:not(.pdf-rendering) .invoice-box input[type="text"],
+  body:not(.pdf-rendering) .invoice-box input[type="number"],
+  body:not(.pdf-rendering) .invoice-box input[type="date"],
+  body:not(.pdf-rendering) .invoice-box input[type="search"],
+  body:not(.pdf-rendering) .invoice-box select {
+    width: 100% !important;
+    box-sizing: border-box;
+    min-height: 44px;
+    margin: 0 !important;
+    padding: 9px 11px !important;
+    font-size: 16px !important;
+    color: #1e293b;
+    text-align: left;
+    background: #fff;
+    border: 1px solid #c9d8d6 !important;
+    border-radius: 8px !important;
+  }
+
+  body:not(.pdf-rendering) .invoice-box input:focus,
+  body:not(.pdf-rendering) .invoice-box select:focus {
+    outline: 2px solid #0e5e5a;
+    outline-offset: 0;
+    border-color: #0e5e5a !important;
+  }
+
+  body:not(.pdf-rendering) .invoice-box input[readonly] {
+    background: #f3f6f6;
+  }
+
+  body:not(.pdf-rendering) .invoice-box input[type="number"] {
+    -moz-appearance: textfield;
+  }
+
+  body:not(.pdf-rendering) .invoice-box input[type="number"]::-webkit-inner-spin-button,
+  body:not(.pdf-rendering) .invoice-box input[type="number"]::-webkit-outer-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
+
+  /* Invoice details: number and date side by side */
+  body:not(.pdf-rendering) .flex-space {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+    align-items: start;
+  }
+
+  body:not(.pdf-rendering) .flex-space > div {
+    min-width: 0;
+  }
+
+  body:not(.pdf-rendering) .date-display,
+  body:not(.pdf-rendering) .date-actions {
+    display: none !important;
+  }
+
+  body:not(.pdf-rendering) .date-input {
+    display: block !important;
+  }
+
+  body:not(.pdf-rendering) #invoice-no-status,
+  body:not(.pdf-rendering) #invoice-date-status {
+    font-size: 12px;
+    margin-top: 4px;
+  }
+
+  /* Billed To */
+  body:not(.pdf-rendering) .section {
+    display: block;
+    margin: 0;
+    background: transparent;
+  }
+
+  body:not(.pdf-rendering) .section > .col {
+    max-width: 100% !important;
+    flex: none !important;
+    margin: 0;
+    background: transparent;
+  }
+
+  body:not(.pdf-rendering) .boxed-section p {
+    margin: 0 0 10px !important;
+  }
+
+  body:not(.pdf-rendering) .customer-search {
+    margin-bottom: 4px !important;
+    border-color: #0e5e5a !important;
+  }
+
+  body:not(.pdf-rendering) #customer-name {
+    margin-top: 8px !important;
+  }
+
+  /* Save Customer / Refresh List */
+  body:not(.pdf-rendering) .boxed-section div.pdf-hide > button {
+    padding: 8px 12px !important;
+    font-size: 13px !important;
+    font-weight: 600;
+    border-radius: 8px !important;
+  }
+
+  /* Items: each item is a card with labelled boxes */
+  body:not(.pdf-rendering) .table-scroll {
+    overflow: visible;
+  }
+
+  body:not(.pdf-rendering) .invoice-table,
+  body:not(.pdf-rendering) .invoice-table tbody,
+  body:not(.pdf-rendering) .invoice-table td {
+    display: block;
+    width: auto !important;
+    min-width: 0 !important;
+  }
+
+  body:not(.pdf-rendering) .invoice-table {
+    margin: 0;
+    font-size: 14px;
+    background: transparent;
+  }
+
+  body:not(.pdf-rendering) .invoice-table thead {
+    display: none;
+  }
+
+  body:not(.pdf-rendering) .invoice-table tr {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px 12px;
+    align-items: end;
+    margin: 0 0 10px;
+    padding: 12px;
+    background: #f7faf9;
+    border: 1px solid #d5e3e1;
+    border-radius: 10px;
+  }
+
+  body:not(.pdf-rendering) .invoice-table td {
+    padding: 0 !important;
+    border: none;
+    background: transparent;
+    text-align: left;
+    white-space: normal;
+    font-size: 14px !important;
+  }
+
+  /* S.No as "Item #1" with "× Remove" on the right */
+  body:not(.pdf-rendering) .invoice-table td.sno {
+    grid-row: 1;
+    grid-column: 1;
+    align-self: center;
+    font-size: 13px !important;
+    font-weight: bold;
+    color: #5e716f;
+  }
+
+  body:not(.pdf-rendering) .invoice-table td.sno::before { content: 'Item #'; }
+
+  body:not(.pdf-rendering) .invoice-table td:nth-child(11) {
+    grid-row: 1;
+    grid-column: 2;
+    justify-self: end;
+    align-self: center;
+  }
+
+  body:not(.pdf-rendering) .invoice-table .delete-btn {
+    width: auto;
+    height: auto;
+    padding: 4px 6px;
+    color: #c62828;
+    background: none;
+    font-size: 14px;
+    font-weight: bold;
+  }
+
+  body:not(.pdf-rendering) .invoice-table .delete-btn::after { content: ' Remove'; }
+
+  body:not(.pdf-rendering) .invoice-table td:nth-child(2) { grid-row: 2; grid-column: 1 / -1; }
+  body:not(.pdf-rendering) .invoice-table td:nth-child(4) { grid-row: 3; grid-column: 1; }
+  body:not(.pdf-rendering) .invoice-table td:nth-child(5) { grid-row: 3; grid-column: 2; }
+  body:not(.pdf-rendering) .invoice-table td:nth-child(6) { grid-row: 4; grid-column: 1; }
+  body:not(.pdf-rendering) .invoice-table td:nth-child(10) { grid-row: 4; grid-column: 2; }
+
+  /* GST rate and the CGST / SGST / IGST columns: PDF only */
+  body:not(.pdf-rendering) .invoice-table td:nth-child(3),
+  body:not(.pdf-rendering) .invoice-table .cgst,
+  body:not(.pdf-rendering) .invoice-table .sgst,
+  body:not(.pdf-rendering) .invoice-table .igst {
+    display: none !important;
+  }
+
+  body:not(.pdf-rendering) .invoice-table td:nth-child(2)::before,
+  body:not(.pdf-rendering) .invoice-table td:nth-child(4)::before,
+  body:not(.pdf-rendering) .invoice-table td:nth-child(5)::before,
+  body:not(.pdf-rendering) .invoice-table td:nth-child(6)::before,
+  body:not(.pdf-rendering) .invoice-table td:nth-child(10)::before {
+    display: block;
+    margin-bottom: 5px;
+    font-size: 12px;
+    font-weight: 600;
+    color: #5e716f;
+  }
+
+  body:not(.pdf-rendering) .invoice-table td:nth-child(2)::before { content: 'Item name'; }
+  body:not(.pdf-rendering) .invoice-table td:nth-child(4)::before { content: 'Qty'; }
+  body:not(.pdf-rendering) .invoice-table td:nth-child(5)::before { content: 'Rate (before GST)'; }
+  body:not(.pdf-rendering) .invoice-table td:nth-child(6)::before { content: 'Amount (before GST)'; }
+  body:not(.pdf-rendering) .invoice-table td:nth-child(10)::before { content: 'Total (with 18% GST)'; }
+
+  /* The three price boxes (type in any one) stay yellow */
+  body:not(.pdf-rendering) .invoice-table input.money-input {
+    background: #fff8e1 !important;
+    border-color: #e8cf7a !important;
+  }
+
+  body:not(.pdf-rendering) .invoice-table input.money-input:focus {
+    background: #fff !important;
+    border-color: #0e5e5a !important;
+  }
+
+  body:not(.pdf-rendering) .invoice-table td:nth-child(10) input {
+    font-weight: bold;
+  }
+
+  .add-item-btn {
+    display: block;
+    width: 100%;
+    padding: 12px;
+    font-size: 15px;
+    font-weight: bold;
+    color: #0e5e5a;
+    background: #e6f2f1;
+    border: 2px dashed #0e5e5a;
+    border-radius: 10px;
+    cursor: pointer;
+  }
+
+  body:not(.pdf-rendering) .entry-hint {
+    margin: 10px 0 0;
+  }
+
+  /* Totals */
+  body:not(.pdf-rendering) .totals table {
+    margin: 0 !important;
+    border-collapse: collapse;
+  }
+
+  body:not(.pdf-rendering) .totals td {
+    padding: 6px 0;
+    font-size: 15px;
+    background: transparent;
+  }
+
+  body:not(.pdf-rendering) .totals td:nth-child(2) {
+    display: none;
+  }
+
+  body:not(.pdf-rendering) .totals td:last-child {
+    text-align: right;
+  }
+
+  body:not(.pdf-rendering) #discount-row td:last-child > div {
+    justify-content: flex-end;
+  }
+
+  body:not(.pdf-rendering) #discount-value {
+    width: 80px !important;
+    min-height: 38px;
+    padding: 6px 8px !important;
+  }
+
+  body:not(.pdf-rendering) #discount-type {
+    width: 62px !important;
+    min-height: 38px;
+    padding: 6px !important;
+  }
+
+  body:not(.pdf-rendering) #grand-total-row td {
+    padding-top: 10px;
+    font-size: 19px;
+    color: #0e5e5a;
+    border-top: 1px solid #d5e3e1;
+  }
+
+  /* Paid now and the Save button (always at the bottom of the screen) */
+  body:not(.pdf-rendering) .paid-now {
+    max-width: 640px;
+    box-sizing: border-box;
+    margin: 0 auto 12px;
+    border-radius: 12px;
+  }
+
+  .save-btn {
+    position: sticky;
+    bottom: 8px;
+    z-index: 50;
+    display: block;
+    width: 100%;
+    max-width: 640px;
+    margin: 0 auto;
+    padding: 15px;
+    font-size: 17px;
+    font-weight: bold;
+    color: #fff;
+    background: #0e5e5a;
+    border: none;
+    border-radius: 12px;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+    cursor: pointer;
+  }
+
+  .save-btn:disabled {
+    opacity: 0.7;
+    cursor: wait;
+  }
+
+  /* "Making the PDF…" */
+  .busy-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 3000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #eef3f2;
+  }
+
+  .busy-card {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 18px 22px;
+    font-size: 16px;
+    font-weight: bold;
+    color: #0e5e5a;
+    background: #fff;
+    border-radius: 12px;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.15);
+  }
+
+  .spinner {
+    width: 22px;
+    height: 22px;
+    border: 3px solid #b9d3d0;
+    border-top-color: #0e5e5a;
+    border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+  }
+
+  @keyframes spin {
+    to { transform: rotate(360deg); }
+  }
+
+  @media (max-width: 600px) {
+    body:not(.pdf-rendering) {
+      padding: 8px 8px 20px;
+    }
+
+    body:not(.pdf-rendering) .flex-space,
+    body:not(.pdf-rendering) .section .boxed-section,
+    body:not(.pdf-rendering) .items-section,
+    body:not(.pdf-rendering) .totals {
+      padding: 12px;
+    }
+
+    body:not(.pdf-rendering) .invoice-table tr {
+      padding: 10px;
+      gap: 8px 10px;
+    }
+
+    .actions.toolbar button {
+      padding: 8px 10px;
+      font-size: 13px;
+    }
+  }

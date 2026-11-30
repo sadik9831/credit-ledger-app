@@ -10,10 +10,11 @@ import {
   ScrollView,
   Platform,
   KeyboardAvoidingView,
+  Pressable,
 } from 'react-native';
 import { useState, useEffect, useContext } from 'react';
 import { ContactPickerModal } from '../../components/ContactPickerModal';
-import { router } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { gstInvoiceHref } from '../../utils/gstInvoice';
 import { normalizeName, normalizePhone } from '../../utils/contactMatching';
 import { db } from '../../firebaseConfig';
@@ -136,6 +137,15 @@ export default function CustomersScreen() {
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
+
+  // "Customers" in the menu (and the dashboard card) opens the list, not the customer seen last:
+  // they open this screen with a new ?list=<time>
+  const { list: listRequest } = useLocalSearchParams<{ list?: string }>();
+  const [handledListRequest, setHandledListRequest] = useState(listRequest);
+  if (listRequest !== handledListRequest) {
+    setHandledListRequest(listRequest);
+    setSelectedCustomer(null);
+  }
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [dateFilter, setDateFilter] = useState<DateRange>('all');
   const [customStart, setCustomStart] = useState('');
@@ -194,6 +204,14 @@ export default function CustomersScreen() {
     invoiceNo: '',
     date: formatDateToDMY(),
   });
+
+  // Closes "Record Transaction" without saving (Cancel, tap outside, or the phone's back button)
+  const closeTransactionModal = () => {
+    setShowTransactionModal(false);
+    setEditingTransactionId(null);
+    setAttachedBill(null);
+    setTransactionData({ type: 'credit', amount: '', description: '', invoiceNo: '', date: formatDateToDMY() });
+  };
 
   // Listen to customers
   useEffect(() => {
@@ -1208,8 +1226,18 @@ export default function CustomersScreen() {
         </ScrollView>
 
         {/* Transaction Details Modal - shows details first, with option to edit */}
-        <Modal visible={viewingTransaction !== null} transparent animationType="fade">
+        <Modal
+          visible={viewingTransaction !== null}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setViewingTransaction(null)}
+        >
           <View style={[styles.modalOverlay, { backgroundColor: colors.modalOverlay }]}>
+            <Pressable
+              style={styles.modalBackdrop}
+              onPress={() => setViewingTransaction(null)}
+              accessibilityLabel="Close transaction details"
+            />
             <View style={[styles.modalContent, styles.detailsModalContent, { backgroundColor: colors.surface }]}>
               {viewingTransaction && (
                 <>
@@ -1636,11 +1664,12 @@ export default function CustomersScreen() {
         {renderEditCustomerModal()}
 
         {/* Add/Edit Transaction Modal */}
-        <Modal visible={showTransactionModal} transparent animationType="slide">
+        <Modal visible={showTransactionModal} transparent animationType="slide" onRequestClose={closeTransactionModal}>
           <KeyboardAvoidingView
             behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
             style={[styles.modalOverlay, { backgroundColor: colors.modalOverlay }]}
           >
+            <Pressable style={styles.modalBackdrop} onPress={closeTransactionModal} accessibilityLabel="Close" />
             <View style={[styles.modalContent, { backgroundColor: colors.surface, maxHeight: '90%' }]}>
               <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
                 <Text style={[styles.modalTitle, { color: colors.text }]}>
@@ -1765,12 +1794,7 @@ export default function CustomersScreen() {
                 <View style={styles.buttonGroup}>
                   <TouchableOpacity
                     style={[styles.cancelButton, { backgroundColor: colors.surfaceSecondary }]}
-                    onPress={() => {
-                      setShowTransactionModal(false);
-                      setEditingTransactionId(null);
-                      setAttachedBill(null);
-                      setTransactionData({ type: 'credit', amount: '', description: '', invoiceNo: '', date: formatDateToDMY() });
-                    }}
+                    onPress={closeTransactionModal}
                   >
                     <Text style={[styles.cancelButtonText, { color: colors.text }]}>Cancel</Text>
                   </TouchableOpacity>
@@ -2038,6 +2062,14 @@ export default function CustomersScreen() {
 }
 
 const styles = StyleSheet.create({
+  // Tapping outside a window (on the dimmed area) closes it
+  modalBackdrop: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+  },
   container: {
     flex: 1,
   },
