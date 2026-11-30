@@ -223,7 +223,7 @@ export function InvoiceGeneratorModal({
     );
   };
 
-  const { lines, subtotal, tax, taxRate, inclusive, discountVal, grandTotal } = calculateInvoice(
+  const { lines, subtotal, tax, taxRate, inclusive, discountVal, taxable, grandTotal } = calculateInvoice(
     items,
     taxPercent,
     pricesIncludeTax,
@@ -464,21 +464,25 @@ export function InvoiceGeneratorModal({
                 <td style="text-align: right; font-weight: 600;">₹${subtotal.toLocaleString('en-IN')}</td>
               </tr>
               ${
-                tax > 0
-                  ? `
-                <tr>
-                  <td style="color: #64748B;">Tax (${taxPercent}%):</td>
-                  <td style="text-align: right; font-weight: 600;">+ ₹${tax.toLocaleString('en-IN')}</td>
-                </tr>
-              `
-                  : ''
-              }
-              ${
                 discountVal > 0
                   ? `
                 <tr>
                   <td style="color: #64748B;">Discount:</td>
                   <td style="text-align: right; font-weight: 600; color: #EF4444;">- ₹${discountVal.toLocaleString('en-IN')}</td>
+                </tr>
+                <tr>
+                  <td style="color: #64748B;">Amount after discount:</td>
+                  <td style="text-align: right; font-weight: 600;">₹${taxable.toLocaleString('en-IN')}</td>
+                </tr>
+              `
+                  : ''
+              }
+              ${
+                tax > 0
+                  ? `
+                <tr>
+                  <td style="color: #64748B;">Tax (${taxRate}%):</td>
+                  <td style="text-align: right; font-weight: 600;">+ ₹${tax.toLocaleString('en-IN')}</td>
                 </tr>
               `
                   : ''
@@ -937,10 +941,11 @@ export function InvoiceGeneratorModal({
                 <Text style={{ fontSize: 11, color: colors.textSecondary }}>
                   {items.filter((i) => i.name.trim()).length} line item(s) included
                 </Text>
-                {tax > 0 ? (
+                {tax > 0 || discountVal > 0 ? (
                   <Text style={{ fontSize: 11, color: colors.textSecondary }}>
-                    ₹{round2(subtotal).toLocaleString('en-IN')} + GST ₹{round2(tax).toLocaleString('en-IN')}
+                    ₹{round2(subtotal).toLocaleString('en-IN')}
                     {discountVal > 0 ? ` − discount ₹${round2(discountVal).toLocaleString('en-IN')}` : ''}
+                    {tax > 0 ? ` + GST ₹${round2(tax).toLocaleString('en-IN')}` : ''}
                   </Text>
                 ) : null}
               </View>

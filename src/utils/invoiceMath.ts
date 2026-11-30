@@ -41,17 +41,20 @@ export function calculateInvoice(
   // All typed rows count towards the totals shown while typing (also before a name is entered)
   const rowTotal = (i: InvoiceItemInput) => (parseFloat(i.quantity) || 0) * (parseFloat(i.price) || 0);
   const typedTotal = items.reduce((acc, i) => acc + rowTotal(i), 0);
-  let subtotal: number;
-  let tax: number;
-  if (inclusive) {
-    subtotal = round2(items.reduce((acc, i) => acc + round2(rowTotal(i) / (1 + taxRate / 100)), 0));
-    tax = round2(typedTotal - subtotal);
-  } else {
-    subtotal = typedTotal;
-    tax = (subtotal * taxRate) / 100;
-  }
-  const discountNum = parseFloat(discountText) || 0;
-  const discountVal = discountType === 'percent' ? (subtotal * discountNum) / 100 : discountNum;
-  const grandTotal = Math.max(0, subtotal + tax - discountVal);
-  return { lines, subtotal, tax, taxRate, inclusive, discountVal, grandTotal };
+  const subtotal = inclusive
+    ? round2(items.reduce((acc, i) => acc + round2(rowTotal(i) / (1 + taxRate / 100)), 0))
+    : round2(typedTotal);
+
+  // The discount comes off BEFORE GST: GST is charged on the discounted amount (as on the GST
+  // invoice website). A % discount is a % of the amount before GST; a ₹ discount is taken off it.
+  const discountNum = Math.max(0, parseFloat(discountText) || 0);
+  const discountVal = round2(
+    Math.min(subtotal, discountType === 'percent' ? (subtotal * discountNum) / 100 : discountNum)
+  );
+  const taxable = round2(subtotal - discountVal);
+  // Without a discount the MRP total stays exact (before-GST total + GST = MRP total)
+  const tax =
+    inclusive && discountVal === 0 ? round2(typedTotal - subtotal) : round2((taxable * taxRate) / 100);
+  const grandTotal = round2(taxable + tax);
+  return { lines, subtotal, tax, taxRate, inclusive, discountVal, taxable, grandTotal };
 }

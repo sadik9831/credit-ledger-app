@@ -10,6 +10,8 @@ export interface BusinessProfile {
   phone: string;
   address: string;
   upiId: string;
+  /** PhonePe / Google Pay number mentioned in payment reminders */
+  paymentNumber: string;
   gstNumber: string;
   currencySymbol: string;
 }
@@ -20,6 +22,7 @@ const defaultProfile: BusinessProfile = {
   phone: '',
   address: '',
   upiId: '',
+  paymentNumber: '',
   gstNumber: '',
   currencySymbol: '₹',
 };

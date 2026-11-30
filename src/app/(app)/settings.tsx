@@ -43,6 +43,7 @@ export default function SettingsScreen() {
     phone: profile.phone || '',
     address: profile.address || '',
     upiId: profile.upiId || '',
+    paymentNumber: profile.paymentNumber || '',
     gstNumber: profile.gstNumber || '',
   });
   const [savingProfile, setSavingProfile] = useState(false);
@@ -235,6 +236,7 @@ export default function SettingsScreen() {
       phone: profile.phone || '',
       address: profile.address || '',
       upiId: profile.upiId || '',
+      paymentNumber: profile.paymentNumber || '',
       gstNumber: profile.gstNumber || '',
     });
     setShowProfileModal(true);
@@ -694,6 +696,21 @@ export default function SettingsScreen() {
                 placeholder="e.g. business@upi"
                 value={profileForm.upiId}
                 onChangeText={(text) => setProfileForm({ ...profileForm, upiId: text })}
+                placeholderTextColor="#999"
+              />
+
+              <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>
+                PhonePe / Google Pay Number (in WhatsApp reminders)
+              </Text>
+              <TextInput
+                style={[
+                  styles.input,
+                  { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
+                ]}
+                placeholder="e.g. 9876543210"
+                value={profileForm.paymentNumber}
+                onChangeText={(text) => setProfileForm({ ...profileForm, paymentNumber: text })}
+                keyboardType="phone-pad"
                 placeholderTextColor="#999"
               />
 

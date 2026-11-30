@@ -1033,7 +1033,7 @@ export default function CustomersScreen() {
         phone: selectedCustomer.phone,
         balance: totalBalance,
         businessName: profile.businessName,
-        upiId: profile.upiId,
+        paymentNumber: profile.paymentNumber,
         transactions: transactions,
       });
     };
@@ -1049,7 +1049,7 @@ export default function CustomersScreen() {
         phone: selectedCustomer.phone,
         balance: totalBalance,
         businessName: profile.businessName,
-        upiId: profile.upiId,
+        paymentNumber: profile.paymentNumber,
         transactions: transactions,
       });
     };
@@ -1747,6 +1747,15 @@ export default function CustomersScreen() {
                             </View>
                           ) : null}
 
+                          {viewingTransaction.discount !== undefined && viewingTransaction.discount > 0 ? (
+                            <View style={styles.breakdownRow}>
+                              <Text style={[styles.breakdownLabel, { color: colors.textSecondary }]}>Discount</Text>
+                              <Text style={[styles.breakdownVal, { color: colors.danger }]}>
+                                - ₹ {viewingTransaction.discount.toLocaleString('en-IN')}
+                              </Text>
+                            </View>
+                          ) : null}
+
                           {viewingTransaction.tax !== undefined && viewingTransaction.tax > 0 ? (
                             <View style={styles.breakdownRow}>
                               <Text style={[styles.breakdownLabel, { color: colors.textSecondary }]}>
@@ -1754,15 +1763,6 @@ export default function CustomersScreen() {
                               </Text>
                               <Text style={[styles.breakdownVal, { color: colors.text }]}>
                                 + ₹ {viewingTransaction.tax.toLocaleString('en-IN')}
-                              </Text>
-                            </View>
-                          ) : null}
-
-                          {viewingTransaction.discount !== undefined && viewingTransaction.discount > 0 ? (
-                            <View style={styles.breakdownRow}>
-                              <Text style={[styles.breakdownLabel, { color: colors.textSecondary }]}>Discount</Text>
-                              <Text style={[styles.breakdownVal, { color: colors.danger }]}>
-                                - ₹ {viewingTransaction.discount.toLocaleString('en-IN')}
                               </Text>
                             </View>
                           ) : null}

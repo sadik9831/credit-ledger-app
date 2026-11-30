@@ -1,7 +1,6 @@
 import { Linking, Alert, Platform } from 'react-native';
 import { getTransactionTimestamp } from './dateFilters';
 import { getCreditRemainingBalances } from './partialPayments';
-import { GST_INVOICE_SITE } from './gstInvoice';
 
 export interface ReminderTransactionItem {
   id?: string;
@@ -18,7 +17,8 @@ export interface ReminderParams {
   phone?: string;
   balance: number;
   businessName?: string;
-  upiId?: string;
+  /** PhonePe / Google Pay number to pay to (Settings → Business Profile) */
+  paymentNumber?: string;
   transactions?: ReminderTransactionItem[];
 }
 
@@ -39,7 +39,7 @@ const readableDate = (raw: any): string => {
 
 /**
  * Amounts: "5,037.19", "1", "6" — no "₹ + figure" anywhere: WhatsApp turns those into its own
- * payment option, which does not pay to the shop's UPI ID. The one way to pay is the payment link.
+ * payment option. The reminder only reminds; it names the PhonePe / Google Pay number to pay to.
  */
 const plainAmount = (n: number) => {
   const rounded = Math.round(n * 100) / 100;
@@ -59,31 +59,16 @@ const shortText = (text: string, max = 48) => {
   return `${(space > max * 0.6 ? cut.slice(0, space) : cut).trimEnd()}…`;
 };
 
-/** Text for a link: spaces as "+" (shorter and easier to read than %20). */
-const linkText = (text: string) => encodeURIComponent(text).replace(/%20/g, '+');
-
-/**
- * Link to the payment page (invoice-web/pay.html): it opens the customer's UPI app with the shop's
- * UPI ID and the amount filled in, or shows a QR code / the UPI ID to copy.
- */
-export function payUpiLink(upiId: string, businessName: string, amount: number, note: string): string {
-  const parts = [`pa=${encodeURIComponent(upiId.trim()).replace('%40', '@')}`];
-  if (amount > 0) parts.push(`am=${(Math.round(amount * 100) / 100).toFixed(2)}`);
-  if (businessName.trim()) parts.push(`pn=${linkText(businessName.trim().slice(0, 40))}`);
-  if (note.trim()) parts.push(`tn=${linkText(note.trim().slice(0, 40))}`);
-  return `${GST_INVOICE_SITE}pay?${parts.join('&')}`;
-}
-
 /**
  * Builds a polite payment reminder:
  *  - the balance due,
  *  - only the bills that are still unpaid (oldest first; part-paid ones show bill / paid / due),
  *  - the last one or two payments received,
- *  - a payment link to the shop's UPI ID (when one is set in Settings).
+ *  - the PhonePe / Google Pay number to pay to (when one is set in Settings).
  * WhatsApp formatting (*bold*) is left out for SMS.
  */
 export function buildReminderMessage(
-  { customerName, place, balance, businessName = 'Our Business', upiId, transactions = [] }: ReminderParams,
+  { customerName, place, balance, businessName = 'Our Business', paymentNumber, transactions = [] }: ReminderParams,
   options: { forSms?: boolean } = {}
 ): string {
   // Bold needs the text right next to the stars ("*Shop*", not "*Shop *")
@@ -134,15 +119,9 @@ export function buildReminderMessage(
     }
   }
 
-  const upi = (upiId || '').trim();
-  if (upi) {
-    if (balance > 0) {
-      msg += `\n👉 ${bold('Tap the link to pay by UPI')}\n`;
-      msg += `${payUpiLink(upi, shop, balance, name ? `Payment by ${name}` : 'Payment')}\n`;
-      msg += `Or pay to UPI ID: ${upi}\n`;
-    } else {
-      msg += `\nUPI ID: ${upi}\n`;
-    }
+  const payTo = (paymentNumber || '').trim();
+  if (payTo) {
+    msg += `\n📲 You can pay by PhonePe / Google Pay to ${bold(payTo)}\n`;
   }
 
   msg += `\nKindly pay at your earliest convenience. Thank you 🙏\n${bold(shop)}`;
