@@ -1004,3 +1004,89 @@ body {
     font-size: 12px;
     color: #5e716f;
   }
+
+  /* Phones (also inside the Credit Ledger app). The PDF is always laid out at computer width. */
+  .table-scroll {
+    width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  @media (max-width: 768px) {
+    .table-scroll .invoice-table {
+      min-width: 680px;
+    }
+  }
+
+  @media (max-width: 600px) {
+    body {
+      padding: 8px;
+    }
+
+    .invoice-box {
+      padding: 12px;
+      padding-bottom: 30px;
+    }
+
+    /* Billed By above Billed To, full width (overrides the 40% / 60% columns) */
+    .section > .col {
+      max-width: 100% !important;
+      flex: 0 0 100% !important;
+    }
+
+    .actions {
+      margin-bottom: 16px;
+    }
+
+    .actions button {
+      margin: 4px;
+      padding: 10px 12px;
+      font-size: 14px;
+    }
+  }
+
+  /* While the PDF is made (body.pdf-rendering): always the computer layout, also on a phone */
+  body.pdf-rendering .section,
+  body.pdf-rendering .flex-space {
+    flex-direction: row !important;
+  }
+
+  body.pdf-rendering .section > .col:first-child {
+    max-width: 40% !important;
+    flex: 0 0 40% !important;
+  }
+
+  body.pdf-rendering .section > .col:last-child {
+    max-width: 60% !important;
+    flex: 0 0 60% !important;
+  }
+
+  body.pdf-rendering .invoice-box {
+    padding: 30px !important;
+    padding-bottom: 60px !important;
+  }
+
+  body.pdf-rendering .table-scroll {
+    overflow: visible !important;
+  }
+
+  body.pdf-rendering .table-scroll .invoice-table {
+    min-width: 0 !important;
+    font-size: 0.8em !important;
+  }
+
+  body.pdf-rendering .invoice-table th,
+  body.pdf-rendering .invoice-table td {
+    padding: 6px !important;
+  }
+
+  body.pdf-rendering .invoice-table th:nth-child(1), body.pdf-rendering .invoice-table td:nth-child(1) { width: 4% !important; }
+  body.pdf-rendering .invoice-table th:nth-child(2), body.pdf-rendering .invoice-table td:nth-child(2) { width: 30% !important; }
+  body.pdf-rendering .invoice-table th:nth-child(3), body.pdf-rendering .invoice-table td:nth-child(3),
+  body.pdf-rendering .invoice-table th:nth-child(4), body.pdf-rendering .invoice-table td:nth-child(4) { width: 5% !important; }
+  body.pdf-rendering .invoice-table th:nth-child(5), body.pdf-rendering .invoice-table td:nth-child(5),
+  body.pdf-rendering .invoice-table th:nth-child(10), body.pdf-rendering .invoice-table td:nth-child(10) { width: 7% !important; }
+  body.pdf-rendering .invoice-table th:nth-child(6), body.pdf-rendering .invoice-table td:nth-child(6) { width: 9% !important; }
+  body.pdf-rendering .invoice-table th:nth-child(7), body.pdf-rendering .invoice-table td:nth-child(7),
+  body.pdf-rendering .invoice-table th:nth-child(8), body.pdf-rendering .invoice-table td:nth-child(8),
+  body.pdf-rendering .invoice-table th:nth-child(9), body.pdf-rendering .invoice-table td:nth-child(9) { width: 8% !important; }

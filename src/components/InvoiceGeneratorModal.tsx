@@ -12,7 +12,8 @@ import {
   KeyboardAvoidingView,
 } from 'react-native';
 import * as Print from 'expo-print';
-import * as WebBrowser from 'expo-web-browser';
+import { router } from 'expo-router';
+import { gstInvoiceHref } from '../utils/gstInvoice';
 import { db } from '../firebaseConfig';
 import { collection, doc, writeBatch, query, where, getDocs } from '../firebase/firestore';
 import { useBusiness } from '../context/BusinessContext';
@@ -519,12 +520,11 @@ export function InvoiceGeneratorModal({
     }
   };
 
-  const openExternalInvoicing = async () => {
-    try {
-      await WebBrowser.openBrowserAsync('https://bismillah.free.nf/?i=1');
-    } catch (err) {
-      console.error(err);
-    }
+  // Full GST invoice (CGST/SGST, bank details, scanner): the invoice website inside the app
+  const openGstInvoice = () => {
+    const customerId = selectedCustomerId || initialCustomer?.id;
+    onClose();
+    router.push(gstInvoiceHref(customerId || undefined));
   };
 
   return (
@@ -922,9 +922,12 @@ export function InvoiceGeneratorModal({
             </View>
 
             {/* Optional Print / Web link */}
-            <TouchableOpacity onPress={openExternalInvoicing} style={styles.externalLinkBtn}>
+            <TouchableOpacity
+              onPress={openGstInvoice}
+              style={[styles.externalLinkBtn, { backgroundColor: colors.primarySoft }]}
+            >
               <Text style={{ fontSize: 12, color: colors.primary, textAlign: 'center' }}>
-                🌐 Need specialized templates? Open Web Invoicing App ›
+                🧾 Need a full GST invoice (CGST/SGST, bank details)? Open GST Invoice ›
               </Text>
             </TouchableOpacity>
 

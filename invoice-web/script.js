@@ -776,6 +776,20 @@ function blobToDataUrl(blob) {
   });
 }
 
+// Opened inside the Credit Ledger app (react-native-webview): files go to the app, which shares them
+const IN_APP = !!window.ReactNativeWebView;
+
+/** Browser: downloads the PDF. Inside the app: hands it to the app's share menu (WhatsApp, etc.). */
+async function deliverPdf(blob, fileName, dataUrl) {
+  if (IN_APP) {
+    window.ReactNativeWebView.postMessage(
+      JSON.stringify({ type: 'pdf', fileName, dataUrl: dataUrl || (await blobToDataUrl(blob)) })
+    );
+  } else {
+    downloadBlob(blob, fileName);
+  }
+}
+
 function downloadBlob(blob, fileName) {
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
@@ -865,6 +879,8 @@ async function renderInvoicePdf(customerName, fileName) {
         margin: [0, 0],
         filename: fileName,
         image: { type: 'jpeg', quality: 0.92 },
+        // body.pdf-rendering (style.css) switches to the computer layout, so a PDF made on a phone
+        // looks the same as one made on a computer
         html2canvas: { scale: 2, scrollY: 0, windowWidth: document.documentElement.clientWidth },
         jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
       })
@@ -977,19 +993,18 @@ async function generatePDF() {
       console.error('Save error:', error);
       if (error && error.code === 'save-timeout') {
         alert(error.message);
-        downloadBlob(pdfBlob, fileName);
+        await deliverPdf(pdfBlob, fileName, pdfDataUrl);
         return;
       }
-      if (confirm(`The invoice was NOT saved:\n${friendlyError(error)}\n\nDownload the PDF anyway?`)) {
-        downloadBlob(pdfBlob, fileName);
+      if (confirm(`The invoice was NOT saved:\n${friendlyError(error)}\n\n${IN_APP ? 'Share' : 'Download'} the PDF anyway?`)) {
+        await deliverPdf(pdfBlob, fileName, pdfDataUrl);
       }
       return;
     }
 
-    downloadBlob(pdfBlob, fileName);
     window.dispatchEvent(new CustomEvent('invoice-saved', { detail: { ...result, invoiceNo, fileName } }));
 
-    let message = `Invoice ${invoiceNo} ${isEditingMode ? 'updated' : 'saved'} and PDF downloaded.`;
+    let message = `Invoice ${invoiceNo} ${isEditingMode ? 'updated' : 'saved'}${IN_APP ? '.' : ' and PDF downloaded.'}`;
     if (result.inLedger) {
       message += paidNow
         ? `\n\nAdded to ${customer.name}'s ledger as paid: balance unchanged.`
@@ -997,6 +1012,13 @@ async function generatePDF() {
       if (!result.pdfStored) message += '\n(The PDF was too large to attach to the ledger entry.)';
     } else {
       message += '\n\n(Old invoice from the previous website: not part of the app ledger.)';
+    }
+    if (IN_APP) message += '\n\nTap OK to share the PDF.';
+
+    if (!IN_APP) downloadBlob(pdfBlob, fileName);
+    else {
+      // Inside the app: share after the message is closed, so the share menu is not hidden behind it
+      setTimeout(() => deliverPdf(pdfBlob, fileName, pdfDataUrl), 0);
     }
 
     if (isEditingMode) {

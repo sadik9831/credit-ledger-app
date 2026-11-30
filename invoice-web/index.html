@@ -6,7 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <link rel="icon" href="favicon.png">
   <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
-  <link rel="stylesheet" href="style.css?v=3.4">
+  <link rel="stylesheet" href="style.css?v=3.8">
 </head>
 <body>
 
@@ -172,6 +172,7 @@
   </div>
 </div>
 
+  <div class="table-scroll">
   <table class="invoice-table">
     <thead>
     <tr>
@@ -190,6 +191,7 @@
     </thead>
     <tbody id="item-body"></tbody>
   </table>
+  </div>
   <p class="entry-hint pdf-hide">💡 Type in any yellow box: <strong>Rate</strong> (per piece, before GST), <strong>Amount</strong> (before GST) or <strong>Total</strong> (with GST). The others are worked out for you.</p>
 <div class="totals">
   <table style="width: 100%; margin-bottom: 8px;">
@@ -300,7 +302,7 @@
 </div>
 
 <script src="ocr.js?v=3.3"></script>
-<script src="script.js?v=3.6"></script>
+<script src="script.js?v=3.8"></script>
 <script type="module" src="firebase-data.js?v=3.5"></script>
 </body>
 </html>

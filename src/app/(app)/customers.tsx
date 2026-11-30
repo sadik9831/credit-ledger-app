@@ -13,6 +13,8 @@ import {
 } from 'react-native';
 import { useState, useEffect, useContext } from 'react';
 import { ContactPickerModal } from '../../components/ContactPickerModal';
+import { router } from 'expo-router';
+import { gstInvoiceHref } from '../../utils/gstInvoice';
 import { normalizeName, normalizePhone } from '../../utils/contactMatching';
 import { db } from '../../firebaseConfig';
 import {
@@ -982,6 +984,14 @@ export default function CustomersScreen() {
               onPress={() => setShowInvoiceModal(true)}
             >
               <Text style={styles.toolBtnText}>🧾 New Invoice</Text>
+            </TouchableOpacity>
+
+            {/* Full GST invoice (CGST/SGST, bank details): the invoice website, for this customer */}
+            <TouchableOpacity
+              style={[styles.toolBtn, { backgroundColor: colors.secondary }]}
+              onPress={() => router.push(gstInvoiceHref(selectedCustomer.id))}
+            >
+              <Text style={styles.toolBtnText}>🧾 GST Invoice</Text>
             </TouchableOpacity>
           </View>
 

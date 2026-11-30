@@ -50,6 +50,7 @@ function CustomDrawerContent(props: any) {
     { name: 'dashboard', label: 'Dashboard', icon: '📊' },
     { name: 'customers', label: 'Customers', icon: '👥' },
     { name: 'vendors', label: 'Vendors', icon: '🏢' },
+    { name: 'gst-invoice', label: 'GST Invoice', icon: '🧾' },
     { name: 'reports', label: 'Reports', icon: '📈' },
     { name: 'settings', label: 'Settings', icon: '⚙️' },
   ];
@@ -80,7 +81,10 @@ function CustomDrawerContent(props: any) {
                   borderLeftColor: colors.primary,
                 },
               ]}
-              onPress={() => props.navigation.navigate(item.name)}
+              // From the menu the GST invoice opens without a preselected customer
+              onPress={() =>
+                props.navigation.navigate(item.name, item.name === 'gst-invoice' ? { customer: '' } : undefined)
+              }
             >
               <Text style={styles.drawerItemIcon}>{item.icon}</Text>
               <Text
@@ -251,6 +255,13 @@ export default function AppLayout() {
           options={{
             title: 'Vendors',
             drawerLabel: 'Vendors',
+          }}
+        />
+        <Drawer.Screen
+          name="gst-invoice"
+          options={{
+            title: 'GST Invoice',
+            drawerLabel: 'GST Invoice',
           }}
         />
         <Drawer.Screen
