@@ -435,6 +435,48 @@ const findStockItem = (name) => {
   return wanted ? allStockItems.find((item) => item.name.toLowerCase() === wanted) : undefined;
 };
 
+/**
+ * Rate (before GST) for a stock item: its price, or — for a customer whose prices include GST,
+ * and for an MRP item — the price with the GST taken out, so the Total is the price.
+ */
+function stockRateFor(item) {
+  const gstInside = document.getElementById('gst-included').checked || item.priceIncludesGst;
+  return gstInside ? item.sellPrice / 1.18 : item.sellPrice;
+}
+
+/** Puts a stock item's rate in a row (exact, so the Total comes out as the price). */
+function fillStockRate(row, item) {
+  const rateInput = row.children[4].children[0];
+  const rate = stockRateFor(item);
+  rateInput.value = (Math.round(rate * 100) / 100).toFixed(2);
+  row.dataset.basis = 'rate';
+  row.dataset.rateExact = String(rate);
+  row.dataset.autoRate = String(rate);
+  recalculate();
+}
+
+/** Ticks or clears "prices include GST" (when a customer is chosen: as on their last bill). */
+function setGstIncluded(on) {
+  const box = document.getElementById('gst-included');
+  if (box.checked === on) return;
+  box.checked = on;
+  onGstIncludedChange();
+}
+
+/** Rates filled from stock follow the tick (rates typed by hand stay as they are). */
+function onGstIncludedChange() {
+  const on = document.getElementById('gst-included').checked;
+  document.getElementById('gst-included-hint').textContent = on
+    ? "Ticked: a stock item's price is the Total (GST is inside it). Remembered for this customer."
+    : "Not ticked: a stock item's price is the Rate, and GST is added on top.";
+  document.querySelectorAll('#item-body tr').forEach((row) => {
+    const item = row.dataset.itemId ? allStockItems.find((i) => i.id === row.dataset.itemId) : undefined;
+    if (!item || !(item.sellPrice > 0) || !row.dataset.autoRate) return;
+    const current = parseFloat(row.dataset.rateExact || row.children[4].children[0].value) || 0;
+    if (row.dataset.basis === 'rate' && Math.abs(current - parseFloat(row.dataset.autoRate)) < 0.0001) fillStockRate(row, item);
+  });
+}
+
 /** Typing / picking in an item name box: a stock item name links the row to that item. */
 function onItemNameInput(input) {
   const row = input.closest('tr');
@@ -445,9 +487,7 @@ function onItemNameInput(input) {
     const rateInput = row.children[4].children[0];
     // Picked just now and no price typed yet: the item's selling price (this website adds 18% GST)
     if (wasLinked !== item.id && !(parseFloat(rateInput.value) > 0) && item.sellPrice > 0) {
-      const rate = item.priceIncludesGst ? item.sellPrice / 1.18 : item.sellPrice;
-      rateInput.value = (Math.round(rate * 100) / 100).toFixed(2);
-      recalculate(rateInput);
+      fillStockRate(row, item);
     }
   } else {
     delete row.dataset.itemId;
@@ -508,6 +548,21 @@ function getStateCode(gst) {
 function isInterStateSale() {
   const customerState = getStateCode(document.getElementById('customer-gstin').value.trim());
   return !!customerState && customerState !== getStateCode(SELLER_GSTIN);
+}
+
+/** 100000 → "1,00,000.00" (Indian commas: lakhs and crores). */
+function formatIndian(value) {
+  const n = Number(value) || 0;
+  const [whole, paise] = Math.abs(n).toFixed(2).split('.');
+  const last3 = whole.slice(-3);
+  const rest = whole.slice(0, -3);
+  const grouped = rest ? `${rest.replace(/(\d)(?=(\d{2})+$)/g, '$1,')},${last3}` : last3;
+  return `${n < 0 ? '-' : ''}${grouped}.${paise}`;
+}
+
+/** A shown amount ("1,00,000.00") as a number. */
+function readAmount(el) {
+  return parseFloat(String((el && el.textContent) || '').replace(/,/g, '')) || 0;
 }
 
 function recalculate(changedInput) {
@@ -574,9 +629,9 @@ function recalculate(changedInput) {
     show(amountInput, amount, basis === 'amount');
     show(totalInput, total, basis === 'total');
 
-    row.querySelector('.cgst').textContent = cgst ? cgst.toFixed(2) : '0.00';
-    row.querySelector('.sgst').textContent = sgst ? sgst.toFixed(2) : '0.00';
-    row.querySelector('.igst').textContent = igst ? igst.toFixed(2) : '0.00';
+    row.querySelector('.cgst').textContent = formatIndian(cgst);
+    row.querySelector('.sgst').textContent = formatIndian(sgst);
+    row.querySelector('.igst').textContent = formatIndian(igst);
 
     amountTotal += amount;
     cgstTotal += cgst;
@@ -612,16 +667,16 @@ function recalculate(changedInput) {
 
   const finalGrandTotal = amountAfterDiscount + taxOnDiscountedAmount;
 
-  document.getElementById('amount-total').textContent = amountTotal.toFixed(2);
-  document.getElementById('discount-amount').textContent = discountAmount.toFixed(2);
-  document.getElementById('amount-after-discount').textContent = amountAfterDiscount.toFixed(2);
-  document.getElementById('cgst-total').textContent = finalCgst.toFixed(2);
-  document.getElementById('sgst-total').textContent = finalSgst.toFixed(2);
-  document.getElementById('igst-total').textContent = finalIgst.toFixed(2);
-  document.getElementById('tax-total').textContent = taxOnDiscountedAmount.toFixed(2);
-  document.getElementById('grand-total').textContent = finalGrandTotal.toFixed(2);
+  document.getElementById('amount-total').textContent = formatIndian(amountTotal);
+  document.getElementById('discount-amount').textContent = formatIndian(discountAmount);
+  document.getElementById('amount-after-discount').textContent = formatIndian(amountAfterDiscount);
+  document.getElementById('cgst-total').textContent = formatIndian(finalCgst);
+  document.getElementById('sgst-total').textContent = formatIndian(finalSgst);
+  document.getElementById('igst-total').textContent = formatIndian(finalIgst);
+  document.getElementById('tax-total').textContent = formatIndian(taxOnDiscountedAmount);
+  document.getElementById('grand-total').textContent = formatIndian(finalGrandTotal);
   document.getElementById('amount-words').textContent = numberToWords(finalGrandTotal);
-  document.getElementById('grand-total-bold').textContent = finalGrandTotal.toFixed(2);
+  document.getElementById('grand-total-bold').textContent = formatIndian(finalGrandTotal);
   document.getElementById('amount-words-bold').textContent = numberToWords(finalGrandTotal);
 
   // Update discount display for PDF
@@ -811,6 +866,7 @@ function fillCustomerData(customerId) {
   document.getElementById('customer-address3').value = customer.address3 || '';
   document.getElementById('customer-gstin').value = customer.gstin || '';
   showCustomerLinkNote(customer);
+  setGstIncluded(!!customer.pricesIncludeGst);
   recalculate();
   updateTaxColumns();
 }
@@ -822,6 +878,7 @@ function clearCustomerFields() {
   document.getElementById('customer-address3').value = '';
   document.getElementById('customer-gstin').value = '';
   showCustomerLinkNote(null);
+  setGstIncluded(false);
   recalculate();
   updateTaxColumns();
 }
@@ -913,9 +970,9 @@ function collectItems() {
       qty,
       rate,
       amount: parseFloat(row.children[5].children[0].value) || qty * rate,
-      cgst: parseFloat(row.querySelector('.cgst').textContent) || 0,
-      sgst: parseFloat(row.querySelector('.sgst').textContent) || 0,
-      igst: parseFloat(row.querySelector('.igst').textContent) || 0,
+      cgst: readAmount(row.querySelector('.cgst')),
+      sgst: readAmount(row.querySelector('.sgst')),
+      igst: readAmount(row.querySelector('.igst')),
       total: parseFloat(row.children[9].children[0].value) || 0,
       basis: row.dataset.basis || 'rate', // which box the price was typed in
       // exact price per piece when it was worked out from a typed amount/total (keeps totals exact)
@@ -990,7 +1047,7 @@ async function renderInvoicePdf(customerName, fileName) {
 
   // Discount: shown in the PDF only when there is one
   const discountDisplayPdf = document.getElementById('discount-display-pdf');
-  const hasDiscount = (parseFloat(document.getElementById('discount-amount').textContent) || 0) > 0;
+  const hasDiscount = (readAmount(document.getElementById('discount-amount'))) > 0;
   if (discountDisplayPdf && hasDiscount) {
     discountDisplayPdf.style.display = 'inline';
   }
@@ -1049,6 +1106,17 @@ async function renderInvoicePdf(customerName, fileName) {
     }
   });
 
+  // Rate / Amount / Total boxes print with Indian commas
+  const moneyReplacements = [];
+  document.querySelectorAll('#item-body input.money-input').forEach((input) => {
+    const span = document.createElement('span');
+    span.className = 'money-text-span';
+    span.textContent = formatIndian(parseFloat(input.value));
+    input.parentNode.appendChild(span);
+    input.style.display = 'none';
+    moneyReplacements.push({ input, span });
+  });
+
   try {
     return await html2pdf()
       .set({
@@ -1070,7 +1138,7 @@ async function renderInvoicePdf(customerName, fileName) {
     pdfBilledToBox.remove();
     if (originalBilledToSection) originalBilledToSection.style.display = '';
     hidden.forEach(([el, display]) => (el.style.display = display));
-    itemReplacements.forEach(({ input, span }) => {
+    [...itemReplacements, ...moneyReplacements].forEach(({ input, span }) => {
       span.remove();
       input.style.display = '';
     });
@@ -1085,7 +1153,7 @@ async function generatePDF() {
   const invoiceNo = document.getElementById('invoice-no').value.trim();
   const invoiceDate = document.getElementById('invoice-date').value;
   const customer = getSelectedCustomer();
-  const grandTotal = parseFloat(document.getElementById('grand-total').textContent) || 0;
+  const grandTotal = readAmount(document.getElementById('grand-total'));
   const items = collectItems();
 
   if (!invoiceNo || !invoiceDate || !customer || !customer.name || grandTotal <= 0 || !items.length) {
@@ -1142,17 +1210,18 @@ async function generatePDF() {
         address2: document.getElementById('customer-address2').value,
         address3: document.getElementById('customer-address3').value,
         gstin: document.getElementById('customer-gstin').value,
+        pricesIncludeGst: document.getElementById('gst-included').checked,
       },
       items,
-      amountBeforeTax: parseFloat(document.getElementById('amount-total').textContent) || 0,
+      amountBeforeTax: readAmount(document.getElementById('amount-total')),
       discountType: document.getElementById('discount-type').value,
       discountValue: parseFloat(document.getElementById('discount-value').value) || 0,
-      discountAmount: parseFloat(document.getElementById('discount-amount').textContent) || 0,
-      amountAfterDiscount: parseFloat(document.getElementById('amount-after-discount').textContent) || 0,
-      cgst: parseFloat(document.getElementById('cgst-total').textContent) || 0,
-      sgst: parseFloat(document.getElementById('sgst-total').textContent) || 0,
-      igst: parseFloat(document.getElementById('igst-total').textContent) || 0,
-      totalTax: parseFloat(document.getElementById('tax-total').textContent) || 0,
+      discountAmount: readAmount(document.getElementById('discount-amount')),
+      amountAfterDiscount: readAmount(document.getElementById('amount-after-discount')),
+      cgst: readAmount(document.getElementById('cgst-total')),
+      sgst: readAmount(document.getElementById('sgst-total')),
+      igst: readAmount(document.getElementById('igst-total')),
+      totalTax: readAmount(document.getElementById('tax-total')),
       totalAfterTax: grandTotal,
       amountInWords: document.getElementById('amount-words').textContent,
       isInterState: isInterStateSale(),

@@ -3,12 +3,18 @@ import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, Text, Tex
 import { useTheme } from '../../context/ThemeContext';
 import {
   DEFAULT_GST_RATE,
-  SERVICE_GROUP,
+  FT_PER_M,
+  HOSE_BRAND,
+  HOSE_GROUP,
+  OTHERS_GROUP,
   STOCK_GROUPS,
   STOCK_UNITS,
   formatQty,
+  formatRupees,
   parseItemLines,
   parseNumber,
+  round2,
+  withoutGst,
   type StockUnit,
 } from '../../utils/stock';
 import type { StockItemFields } from '../../utils/stockWrites';
@@ -28,9 +34,17 @@ export function AddManyItemsModal({ existingNames, onClose, onAdd }: Props) {
   const [group, setGroup] = useState('');
   const [unit, setUnit] = useState<StockUnit>('pcs');
   const [gst, setGst] = useState(String(DEFAULT_GST_RATE));
+  // How the cp (buying price) is typed: with GST included, and per metre for items sold in feet
+  const [cpHasGst, setCpHasGst] = useState(false);
+  const [cpPerM, setCpPerM] = useState(false);
 
   const { items, duplicates } = parseItemLines(text, existingNames);
-  const isService = group === SERVICE_GROUP;
+  // Hoses: Global brand, counted in feet
+  const pickGroup = (g: string) => {
+    const next = group === g ? '' : g;
+    setGroup(next);
+    if (next === HOSE_GROUP && unit === 'pcs') setUnit('ft');
+  };
   const inputStyle = [s.input, { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text }];
 
   const chip = (label: string, active: boolean, onPress: () => void) => (
@@ -48,6 +62,14 @@ export function AddManyItemsModal({ existingNames, onClose, onAdd }: Props) {
     </TouchableOpacity>
   );
 
+  const gstForCp = Number.isFinite(parseNumber(gst)) ? parseNumber(gst) : DEFAULT_GST_RATE;
+  /** The cp as saved on the item: per its own unit, before GST */
+  const cpToSave = (cp: number) => {
+    const perUnit = cpPerM && unit === 'ft' ? cp / FT_PER_M : cp;
+    return round2(cpHasGst ? withoutGst(perUnit, gstForCp) : perUnit);
+  };
+  const hasCp = items.some((it) => it.buyPrice);
+
   const save = () => {
     if (!items.length) {
       showMessage('Nothing to add', duplicates.length ? 'All these names are already in your stock list.' : 'Type one item name per line.');
@@ -55,17 +77,20 @@ export function AddManyItemsModal({ existingNames, onClose, onAdd }: Props) {
     }
     const gstRate = parseNumber(gst);
     onAdd(
-      items.map(({ name, qty }) => ({
+      items.map(({ name, qty, buyPrice, sellPrice }) => ({
         fields: {
+          ...(buyPrice ? { buyPrice: cpToSave(buyPrice) } : {}),
+          ...(sellPrice ? { sellPrice } : {}),
           name,
-          group: group || 'Others',
-          isService,
+          group: group || OTHERS_GROUP,
+          isService: false,
+          ...(group === HOSE_GROUP ? { brand: HOSE_BRAND } : {}),
           unit,
           gstRate: Number.isFinite(gstRate) && gstRate >= 0 ? gstRate : DEFAULT_GST_RATE,
           priceIncludesGst: false,
           source: 'add-many',
         },
-        openingQty: isService ? undefined : qty,
+        openingQty: qty,
       }))
     );
   };
@@ -81,12 +106,12 @@ export function AddManyItemsModal({ existingNames, onClose, onAdd }: Props) {
           <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
             <Text style={[s.modalTitle, { color: colors.text }]}>Add many items</Text>
             <Text style={[s.modalSubtitle, { color: colors.textSecondary }]}>
-              {'One item per line. To add today\'s count too, put it after a comma: Hose 1/2" R2, 50'}
+              {'One item per line: name, count, cp, sp. Only the name is needed; leave a figure empty with two commas.'}
             </Text>
 
             <TextInput
               style={[...inputStyle, { minHeight: 140, textAlignVertical: 'top' }]}
-              placeholder={'Hose 1/2" R2, 50\nHose 3/8" R2, 20\nFerrule 1/2" R2, 100'}
+              placeholder={'Hose 1/2" R2,100,45,60\nHose 3/8" R2,50\nFerrule 1/2" R2,,9,25'}
               placeholderTextColor="#999"
               multiline
               autoFocus
@@ -97,15 +122,26 @@ export function AddManyItemsModal({ existingNames, onClose, onAdd }: Props) {
 
             <Text style={[s.label, { color: colors.textSecondary }]}>Group for all of them</Text>
             <View style={s.chips}>
-              {STOCK_GROUPS.map((g) => chip(g, group === g, () => setGroup(group === g ? '' : g)))}
+              {STOCK_GROUPS.map((g) => chip(g, group === g, () => pickGroup(g)))}
             </View>
+            {group === HOSE_GROUP ? (
+              <Text style={[s.hint, { color: colors.textSecondary, marginTop: -4 }]}>{`Brand ${HOSE_BRAND} for all (change it on an item later).`}</Text>
+            ) : null}
 
-            {!isService && (
+            <Text style={[s.label, { color: colors.textSecondary }]}>Count and sell in</Text>
+            <View style={s.chips}>{STOCK_UNITS.map((u) => chip(u.label, unit === u.id, () => setUnit(u.id)))}</View>
+
+            {hasCp ? (
               <>
-                <Text style={[s.label, { color: colors.textSecondary }]}>Count and sell in</Text>
-                <View style={s.chips}>{STOCK_UNITS.map((u) => chip(u.label, unit === u.id, () => setUnit(u.id)))}</View>
+                <Text style={[s.label, { color: colors.textSecondary }]}>cp (buying price) is typed</Text>
+                <View style={s.chips}>
+                  {chip('Before GST', !cpHasGst, () => setCpHasGst(false))}
+                  {chip('With GST', cpHasGst, () => setCpHasGst(true))}
+                  {unit === 'ft' ? chip('per ft', !cpPerM, () => setCpPerM(false)) : null}
+                  {unit === 'ft' ? chip('per m', cpPerM, () => setCpPerM(true)) : null}
+                </View>
               </>
-            )}
+            ) : null}
 
             <View style={s.row}>
               <View style={s.col}>
@@ -124,7 +160,9 @@ export function AddManyItemsModal({ existingNames, onClose, onAdd }: Props) {
                 {items.slice(0, 8).map((it) => (
                   <Text key={it.name} style={[s.noteText, { color: colors.textSecondary }]} numberOfLines={1}>
                     • {it.name}
-                    {it.qty !== undefined && !isService ? `  —  count ${formatQty(it.qty, unit)}` : ''}
+                    {it.qty !== undefined ? `  —  count ${formatQty(it.qty, unit)}` : ''}
+                    {it.buyPrice ? `  · cp ${formatRupees(cpToSave(it.buyPrice))}/${formatQty(1, unit).replace(/^1 /, '')}` : ''}
+                    {it.sellPrice ? `  · sp ${formatRupees(it.sellPrice)}` : ''}
                   </Text>
                 ))}
                 {items.length > 8 ? (
@@ -133,7 +171,7 @@ export function AddManyItemsModal({ existingNames, onClose, onAdd }: Props) {
               </View>
             )}
             <Text style={[s.hint, { color: colors.textSecondary, marginTop: 0 }]}>
-              Prices, rack and minimum can be set later on each item.
+              {'cp = buying price, sp = selling price, per ' + formatQty(1, unit).replace(/^1 /, '') + '. Rack and minimum can be set later on each item.'}
             </Text>
 
             <View style={s.buttons}>

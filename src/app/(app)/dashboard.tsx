@@ -50,6 +50,8 @@ interface CustomerOption {
   lastTransactionAt?: any;
   /** Linked billing name: its bills and payments go into this customer's account */
   ledgerCustomerId?: string;
+  /** Prices for this customer include GST (else + GST) */
+  pricesIncludeGst?: boolean;
 }
 
 interface QuickPaymentItem {
@@ -115,6 +117,7 @@ export default function DashboardScreen() {
           currentBalance: bal,
           lastTransactionAt: d.lastTransactionAt,
           ledgerCustomerId: d.ledgerCustomerId,
+          pricesIncludeGst: d.pricesIncludeGst === true,
         });
       });
       setCustomers(list);

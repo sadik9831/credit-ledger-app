@@ -15,19 +15,20 @@ import * as Print from 'expo-print';
 import { router } from 'expo-router';
 import { gstInvoiceHref } from '../utils/gstInvoice';
 import { db } from '../firebaseConfig';
-import { collection, doc, writeBatch, query, where, getDocs } from '../firebase/firestore';
+import { collection, deleteField, doc, writeBatch, query, where, getDocs } from '../firebase/firestore';
 import { useBusiness } from '../context/BusinessContext';
 import { useTheme } from '../context/ThemeContext';
 import { formatDate, formatDateToDMY, parseDateInput, formatDateInputAsTyping } from '../utils/dateFilters';
 import { shareNamedPdf } from '../utils/pdfExport';
-import { toTitleCase } from '../utils/textFormatting';
+import { toTitleCase, formatIndianAmount } from '../utils/textFormatting';
 import { CUSTOMER_LEDGER } from '../utils/ledgerSync';
 import { saveInBackground, previewPartyBalance } from '../utils/offlineWrites';
 import { calculateInvoice, round2, type InvoiceLine } from '../utils/invoiceMath';
 import { describeInvoiceEntry, ledgerAccountFor } from '../utils/customerLinks';
 import { useStockItems } from '../hooks/useStockItems';
 import { formatQty, round3, sellPriceFor, type StockItem } from '../utils/stock';
-import { stageStockLinesForRef } from '../utils/stockWrites';
+import { getStockLinesForRef, stageStockLinesForRef } from '../utils/stockWrites';
+import { showMessage } from '../utils/dialogs';
 import { StockItemSuggestions } from './stock/StockItemSuggestions';
 
 export interface InvoiceItem {
@@ -47,6 +48,28 @@ export interface CustomerOption {
   place?: string;
   /** Linked billing name: its bills go into this customer's account */
   ledgerCustomerId?: string;
+  /** This customer's prices include GST (else GST is added on top). Remembered from their last bill. */
+  pricesIncludeGst?: boolean;
+}
+
+/** A saved "New Invoice" ledger entry, opened again to change it */
+export interface EditableInvoice {
+  id: string;
+  /** The account it is booked in */
+  customerId: string;
+  amount: number;
+  date: any;
+  invoiceNo?: string;
+  invoiceDate?: string;
+  items?: { name: string; quantity: number | string; price: number | string; mrp?: number; itemId?: string; unit?: string }[];
+  taxPercent?: number;
+  pricesIncludeTax?: boolean;
+  discount?: number;
+  notes?: string;
+  customerName?: string;
+  customerPhone?: string;
+  billedToCustomerId?: string | null;
+  billedToName?: string | null;
 }
 
 interface InvoiceModalProps {
@@ -55,6 +78,8 @@ interface InvoiceModalProps {
   customers?: CustomerOption[];
   userId?: string;
   initialCustomer?: CustomerOption;
+  /** Open a saved invoice to change it (its items, prices, GST, discount, date, number) */
+  editInvoice?: EditableInvoice | null;
 }
 
 /**
@@ -125,6 +150,7 @@ export function InvoiceGeneratorModal({
   customers = [],
   userId,
   initialCustomer,
+  editInvoice = null,
 }: InvoiceModalProps) {
   const { profile } = useBusiness();
   const { colors } = useTheme();
@@ -159,6 +185,39 @@ export function InvoiceGeneratorModal({
     let isMounted = true;
     const fy = getFinancialYearString();
 
+    if (editInvoice) {
+      // A saved invoice: open it as it was saved
+      queueMicrotask(() => {
+        if (!isMounted) return;
+        const inclusive = !!editInvoice.pricesIncludeTax;
+        setInvoiceNumber(editInvoice.invoiceNo || '');
+        setInvoiceDate(editInvoice.invoiceDate || formatDateToDMY(editInvoice.date));
+        setCustomerName(editInvoice.billedToName || editInvoice.customerName || initialCustomer?.name || '');
+        setCustomerPhone(editInvoice.customerPhone || '');
+        setSelectedCustomerId(editInvoice.billedToCustomerId || editInvoice.customerId);
+        setIsCustomerDropdownOpen(false);
+        setCustomerSearch('');
+        setItems(
+          (editInvoice.items || []).map((line, index) => ({
+            id: `e${index}`,
+            name: line.name,
+            quantity: String(line.quantity ?? 1),
+            price: String(inclusive && line.mrp ? line.mrp : line.price ?? ''),
+            ...(line.itemId ? { itemId: line.itemId, unit: line.unit } : {}),
+          }))
+        );
+        setDiscount(editInvoice.discount ? String(editInvoice.discount) : '');
+        setDiscountType('rupees');
+        setTaxPercent(editInvoice.taxPercent ? String(editInvoice.taxPercent) : '');
+        setPricesIncludeTax(inclusive);
+        if (editInvoice.notes !== undefined) setNotes(editInvoice.notes);
+        setLoadingInvoiceNo(false);
+      });
+      return () => {
+        isMounted = false;
+      };
+    }
+
     queueMicrotask(() => {
       if (!isMounted) return;
       setInvoiceDate(formatDateToDMY());
@@ -180,8 +239,9 @@ export function InvoiceGeneratorModal({
       setCustomerSearch('');
       setItems([{ id: '1', name: '', quantity: '1', price: '' }]);
       setDiscount('');
+      setDiscountType('percent');
       setTaxPercent('');
-      setPricesIncludeTax(false);
+      setPricesIncludeTax(!!initialCustomer?.pricesIncludeGst);
     });
 
     // Fetch next sequential invoice number from existing transactions
@@ -200,13 +260,15 @@ export function InvoiceGeneratorModal({
     return () => {
       isMounted = false;
     };
-  }, [visible, initialCustomer, userId]);
+  }, [visible, initialCustomer, userId, editInvoice]);
 
   const handleSelectCustomer = (c: CustomerOption) => {
     setCustomerName(c.name);
     setCustomerPhone(c.phone || '');
     setSelectedCustomerId(c.id);
     setIsCustomerDropdownOpen(false);
+    // Bill this customer the way they were billed last time: GST included or + GST
+    setGstMode(!!c.pricesIncludeGst);
   };
 
   const handleClearSelectedCustomer = () => {
@@ -248,6 +310,24 @@ export function InvoiceGeneratorModal({
           : { ...item, name: value, itemId: undefined, unit: undefined };
       })
     );
+  };
+
+  /**
+   * GST included / + GST. Lines filled from an MRP item get its price for the new way (the same
+   * price for a normal item); prices typed by hand stay as they are.
+   */
+  const setGstMode = (next: boolean) => {
+    if (next === pricesIncludeTax) return;
+    setItems((prev) =>
+      prev.map((line) => {
+        const stockItem = line.itemId ? stockById.get(line.itemId) : undefined;
+        if (!stockItem) return line;
+        const filled = sellPriceFor(stockItem, pricesIncludeTax);
+        if (!filled || Math.abs((parseFloat(line.price) || 0) - filled) > 0.001) return line;
+        return { ...line, price: String(sellPriceFor(stockItem, next)) };
+      })
+    );
+    setPricesIncludeTax(next);
   };
 
   const pickStockItem = (id: string, stockItem: StockItem) => {
@@ -317,7 +397,7 @@ export function InvoiceGeneratorModal({
       let resolvedCustomerId = selectedCustomerId;
 
       // If customer wasn't picked from list, resolve or auto-create customer document in Firestore
-      if (!resolvedCustomerId && userId && customerName.trim()) {
+      if (!editInvoice && !resolvedCustomerId && userId && customerName.trim()) {
         const existing = customers.find(
           (c) => c.name.toLowerCase().trim() === customerName.toLowerCase().trim()
         );
@@ -333,6 +413,7 @@ export function InvoiceGeneratorModal({
             isFavorite: false,
             currentBalance: 0,
             txnCount: 0,
+            pricesIncludeGst: pricesIncludeTax,
             createdAt: new Date(),
           });
           resolvedCustomerId = newRef.id;
@@ -353,11 +434,19 @@ export function InvoiceGeneratorModal({
       const billedCustomer = resolvedCustomerId ? customers.find((c) => c.id === resolvedCustomerId) : undefined;
       const account = billedCustomer ? ledgerAccountFor(customers, billedCustomer) : undefined;
       const billedElsewhere = !!billedCustomer && !!account && account.id !== billedCustomer.id;
-      const ledgerCustomerId = billedElsewhere && account ? account.id : resolvedCustomerId;
+      // A saved invoice stays in the account it is booked in
+      const ledgerCustomerId = editInvoice ? editInvoice.customerId : billedElsewhere && account ? account.id : resolvedCustomerId;
+
+      // Remember for the customer on the bill: GST included or + GST (their next bill starts so)
+      if (billedCustomer && !!billedCustomer.pricesIncludeGst !== pricesIncludeTax) {
+        batch.update(doc(db, 'customers', billedCustomer.id), { pricesIncludeGst: pricesIncludeTax });
+      }
 
       // Store in transactions collection
       if (userId && ledgerCustomerId) {
-        const txRef = doc(collection(db, 'transactions'));
+        const txRef = editInvoice ? doc(db, 'transactions', editInvoice.id) : doc(collection(db, 'transactions'));
+        // Editing: the invoice's earlier stock lines are replaced by the new ones
+        const oldMoves = editInvoice ? await getStockLinesForRef(userId, editInvoice.id) : [];
         // Items picked from stock go out of stock together with the invoice
         stageStockLinesForRef(
           batch,
@@ -376,10 +465,10 @@ export function InvoiceGeneratorModal({
               qty: -round3(parseFloat(i.quantity) || 0),
               unitPrice: parseFloat(i.price) || 0,
             })),
-          [],
+          oldMoves,
           stockById
         );
-        batch.set(txRef, {
+        const invoiceFields = {
           customerId: ledgerCustomerId,
           userId,
           type: 'credit',
@@ -398,22 +487,31 @@ export function InvoiceGeneratorModal({
           subtotal,
           tax,
           taxPercent: taxRate,
-          ...(inclusive ? { pricesIncludeTax: true } : {}),
           discount: discountVal,
           grandTotal,
           notes: notes.trim(),
           customerName: customerName.trim(),
           customerPhone: customerPhone.trim(),
           date: finalDate,
-          createdAt: now,
-        });
+        };
+        if (editInvoice) {
+          batch.update(txRef, {
+            ...invoiceFields,
+            pricesIncludeTax: inclusive ? true : deleteField(),
+            updatedAt: now,
+          });
+        } else {
+          batch.set(txRef, { ...invoiceFields, ...(inclusive ? { pricesIncludeTax: true } : {}), createdAt: now });
+        }
         saveInBackground(batch.commit(), 'invoice');
 
         // Customer directory balance updates straight away (offline too)
         previewPartyBalance(
           CUSTOMER_LEDGER,
           { id: ledgerCustomerId },
-          { balance: grandTotal, count: 1, date: finalDate }
+          editInvoice
+            ? { balance: grandTotal - (Number(editInvoice.amount) || 0), count: 0, date: finalDate }
+            : { balance: grandTotal, count: 1, date: finalDate }
         );
       }
 
@@ -422,13 +520,15 @@ export function InvoiceGeneratorModal({
         await printInvoicePDF(lines);
       }
 
-      Alert.alert(
-        'Invoice Saved! ✅',
-        `Invoice ${invoiceNumber} stored successfully!\nAmount ₹${grandTotal.toLocaleString('en-IN')} recorded in ${
-          billedElsewhere && account ? `${account.name}'s ledger` : 'ledger'
-        }.`,
-        [{ text: 'OK', onPress: onClose }]
+      showMessage(
+        editInvoice ? 'Invoice Updated ✅' : 'Invoice Saved! ✅',
+        editInvoice
+          ? `Invoice ${invoiceNumber} updated.\nAmount ₹${formatIndianAmount(grandTotal)}.`
+          : `Invoice ${invoiceNumber} stored successfully!\nAmount ₹${formatIndianAmount(grandTotal)} recorded in ${
+              billedElsewhere && account ? `${account.name}'s ledger` : 'ledger'
+            }.`
       );
+      onClose();
     } catch (error) {
       console.error('Invoice save error:', error);
       Alert.alert('Error', 'Failed to store invoice. Please try again.');
@@ -451,8 +551,8 @@ export function InvoiceGeneratorModal({
                 <strong>${item.name}</strong>
               </td>
               <td style="padding: 10px; border-bottom: 1px solid #E2E8F0; text-align: center;">${q}</td>
-              <td style="padding: 10px; border-bottom: 1px solid #E2E8F0; text-align: right;">₹${p.toLocaleString('en-IN')}</td>
-              <td style="padding: 10px; border-bottom: 1px solid #E2E8F0; text-align: right; font-weight: bold;">₹${total.toLocaleString('en-IN')}</td>
+              <td style="padding: 10px; border-bottom: 1px solid #E2E8F0; text-align: right;">₹${formatIndianAmount(p)}</td>
+              <td style="padding: 10px; border-bottom: 1px solid #E2E8F0; text-align: right; font-weight: bold;">₹${formatIndianAmount(total)}</td>
             </tr>
           `;
         })
@@ -539,18 +639,18 @@ export function InvoiceGeneratorModal({
             <table class="totals-table">
               <tr>
                 <td style="color: #64748B;">Subtotal:</td>
-                <td style="text-align: right; font-weight: 600;">₹${subtotal.toLocaleString('en-IN')}</td>
+                <td style="text-align: right; font-weight: 600;">₹${formatIndianAmount(subtotal)}</td>
               </tr>
               ${
                 discountVal > 0
                   ? `
                 <tr>
                   <td style="color: #64748B;">Discount:</td>
-                  <td style="text-align: right; font-weight: 600; color: #EF4444;">- ₹${discountVal.toLocaleString('en-IN')}</td>
+                  <td style="text-align: right; font-weight: 600; color: #EF4444;">- ₹${formatIndianAmount(discountVal)}</td>
                 </tr>
                 <tr>
                   <td style="color: #64748B;">Amount after discount:</td>
-                  <td style="text-align: right; font-weight: 600;">₹${taxable.toLocaleString('en-IN')}</td>
+                  <td style="text-align: right; font-weight: 600;">₹${formatIndianAmount(taxable)}</td>
                 </tr>
               `
                   : ''
@@ -560,14 +660,14 @@ export function InvoiceGeneratorModal({
                   ? `
                 <tr>
                   <td style="color: #64748B;">Tax (${taxRate}%):</td>
-                  <td style="text-align: right; font-weight: 600;">+ ₹${tax.toLocaleString('en-IN')}</td>
+                  <td style="text-align: right; font-weight: 600;">+ ₹${formatIndianAmount(tax)}</td>
                 </tr>
               `
                   : ''
               }
               <tr class="grand-total">
                 <td>Grand Total:</td>
-                <td style="text-align: right;">₹${grandTotal.toLocaleString('en-IN')}</td>
+                <td style="text-align: right;">₹${formatIndianAmount(grandTotal)}</td>
               </tr>
             </table>
 
@@ -609,9 +709,13 @@ export function InvoiceGeneratorModal({
           {/* Header */}
           <View style={[styles.modalHeader, { borderBottomColor: colors.border }]}>
             <View style={{ flex: 1 }}>
-              <Text style={[styles.modalTitle, { color: colors.text }]}>🧾 Create & Save Invoice</Text>
+              <Text style={[styles.modalTitle, { color: colors.text }]}>
+                {editInvoice ? '✏️ Edit Invoice' : '🧾 Create & Save Invoice'}
+              </Text>
               <Text style={[styles.modalSub, { color: colors.textSecondary }]}>
-                Stores itemized bill directly in customer ledger
+                {editInvoice
+                  ? 'Change items, prices, GST or discount. Stock and the ledger follow.'
+                  : 'Stores itemized bill directly in customer ledger'}
               </Text>
             </View>
             <TouchableOpacity onPress={onClose} style={styles.closeBtn}>
@@ -706,21 +810,25 @@ export function InvoiceGeneratorModal({
                       ) : null}
                     </View>
 
-                    <TouchableOpacity
-                      style={[styles.changeCustomerBtn, { borderColor: colors.border }]}
-                      onPress={() => setIsCustomerDropdownOpen(!isCustomerDropdownOpen)}
-                    >
-                      <Text style={[styles.changeCustomerBtnText, { color: colors.primary }]}>
-                        {isCustomerDropdownOpen ? '▲ Close' : '▼ Change'}
-                      </Text>
-                    </TouchableOpacity>
+                    {editInvoice ? null : (
+                      <>
+                        <TouchableOpacity
+                          style={[styles.changeCustomerBtn, { borderColor: colors.border }]}
+                          onPress={() => setIsCustomerDropdownOpen(!isCustomerDropdownOpen)}
+                        >
+                          <Text style={[styles.changeCustomerBtnText, { color: colors.primary }]}>
+                            {isCustomerDropdownOpen ? '▲ Close' : '▼ Change'}
+                          </Text>
+                        </TouchableOpacity>
 
-                    <TouchableOpacity
-                      style={styles.clearCustomerBtn}
-                      onPress={handleClearSelectedCustomer}
-                    >
-                      <Text style={{ color: colors.danger, fontWeight: '700', fontSize: 13 }}>✕</Text>
-                    </TouchableOpacity>
+                        <TouchableOpacity
+                          style={styles.clearCustomerBtn}
+                          onPress={handleClearSelectedCustomer}
+                        >
+                          <Text style={{ color: colors.danger, fontWeight: '700', fontSize: 13 }}>✕</Text>
+                        </TouchableOpacity>
+                      </>
+                    )}
                   </View>
                 ) : (
                   <TouchableOpacity
@@ -996,20 +1104,21 @@ export function InvoiceGeneratorModal({
                   borderColor: pricesIncludeTax ? colors.primary : colors.border,
                 },
               ]}
-              onPress={() => setPricesIncludeTax((v) => !v)}
+              onPress={() => setGstMode(!pricesIncludeTax)}
               activeOpacity={0.8}
               accessibilityRole="checkbox"
               accessibilityState={{ checked: pricesIncludeTax }}
             >
               <Text style={{ fontSize: 18, color: colors.primary }}>{pricesIncludeTax ? '☑' : '☐'}</Text>
               <View style={{ flex: 1 }}>
-                <Text style={{ fontSize: 13, fontWeight: '700', color: colors.text }}>Prices include GST (MRP)</Text>
+                <Text style={{ fontSize: 13, fontWeight: '700', color: colors.text }}>Prices include GST</Text>
                 <Text style={{ fontSize: 11, color: colors.textSecondary }}>
                   {pricesIncludeTax
                     ? taxRate > 0
                       ? `Prices typed above include ${taxRate}% GST. The GST is taken out of them.`
                       : 'Enter the Tax / GST % above.'
-                    : 'Tick when you know only the price with GST (MRP).'}
+                    : 'Not ticked: GST is added on top of the prices.'}
+                  {selectedCustomerObj ? `\nRemembered for ${selectedCustomerObj.name}.` : ''}
                 </Text>
               </View>
             </TouchableOpacity>
@@ -1044,8 +1153,8 @@ export function InvoiceGeneratorModal({
                 {tax > 0 || discountVal > 0 ? (
                   <Text style={{ fontSize: 11, color: colors.textSecondary }}>
                     ₹{round2(subtotal).toLocaleString('en-IN')}
-                    {discountVal > 0 ? ` − discount ₹${round2(discountVal).toLocaleString('en-IN')}` : ''}
-                    {tax > 0 ? ` + GST ₹${round2(tax).toLocaleString('en-IN')}` : ''}
+                    {discountVal > 0 ? ` − discount ₹${formatIndianAmount(round2(discountVal))}` : ''}
+                    {tax > 0 ? ` + GST ₹${formatIndianAmount(round2(tax))}` : ''}
                   </Text>
                 ) : null}
               </View>
@@ -1102,7 +1211,7 @@ export function InvoiceGeneratorModal({
               disabled={isSubmitting}
             >
               <Text style={styles.generateBtnText}>
-                {isSubmitting ? 'Saving...' : '💾 Save Invoice'}
+                {isSubmitting ? 'Saving...' : editInvoice ? '💾 Update Invoice' : '💾 Save Invoice'}
               </Text>
             </TouchableOpacity>
           </View>

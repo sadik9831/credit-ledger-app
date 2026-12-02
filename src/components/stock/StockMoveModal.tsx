@@ -14,11 +14,17 @@ import { useTheme } from '../../context/ThemeContext';
 import { formatDateInputAsTyping, formatDateToDMY, parseDateInput } from '../../utils/dateFilters';
 import {
   MOVE_REASONS,
+  defaultBuyChoice,
   formatQty,
   formatRupees,
+  gstRateOf,
   parseNumber,
+  round2,
   round3,
+  unitChoiceLabel,
+  unitChoices,
   unitShort,
+  withoutGst,
   type StockItem,
 } from '../../utils/stock';
 import type { NewStockMove } from '../../utils/stockWrites';
@@ -48,17 +54,24 @@ const TITLES: Record<MoveKind, string> = {
 export function StockMoveModal({ visible, kind, item, onClose, onSubmit }: Props) {
   const { colors } = useTheme();
   const unit = unitShort(item.unit);
-  const buyUnit = (item.buyUnit || '').trim();
-  const perBuyUnit = Number(item.buyUnitQty) > 0 ? Number(item.buyUnitQty) : 0;
+  // Stock in can be typed in metres (an item sold in feet) or in its buying unit (rolls)
+  const choices = kind === 'in' ? unitChoices(item) : unitChoices(undefined).map((c) => ({ ...c, label: unit }));
+  const factorOf = (id: string) => choices.find((c) => c.id === id)?.factor ?? 1;
 
-  const blank = () => ({
+  const blank = () => {
+    const unitChoice = kind === 'in' ? defaultBuyChoice(item) : '';
+    const buyPrice = Number(item.buyPrice) || 0;
+    return {
     qty: '',
-    useBuyUnit: false,
-    price: item.buyPrice ? String(item.buyPrice) : '',
+    unitChoice,
+    /** The price is typed with GST included */
+    priceHasGst: false,
+    price: buyPrice ? String(round2(buyPrice * factorOf(unitChoice))) : '',
     reason: MOVE_REASONS[kind][0],
     note: '',
     date: formatDateToDMY(),
-  });
+    };
+  };
   const [form, setForm] = useState(blank);
   const openKey = visible ? `${kind}:${item.id}` : 'closed';
   const [handledKey, setHandledKey] = useState(openKey);
@@ -70,7 +83,9 @@ export function StockMoveModal({ visible, kind, item, onClose, onSubmit }: Props
 
   const stock = round3(Number(item.stock) || 0);
   const typed = parseNumber(form.qty);
-  const factor = kind === 'in' && form.useBuyUnit && perBuyUnit ? perBuyUnit : 1;
+  const choice = choices.find((c) => c.id === form.unitChoice) ?? choices[0];
+  const factor = kind === 'in' ? choice.factor : 1;
+  const typedUnit = kind === 'in' ? choice.label : unit;
   // Change in stock, in the item's unit
   const change = !(typed >= 0)
     ? NaN
@@ -78,7 +93,19 @@ export function StockMoveModal({ visible, kind, item, onClose, onSubmit }: Props
       ? round3(typed - stock)
       : round3(typed * factor * (kind === 'out' ? -1 : 1));
   const priceTyped = parseNumber(form.price);
-  const unitCost = kind === 'in' && priceTyped > 0 ? priceTyped / factor : undefined;
+  const unitCost =
+    kind === 'in' && priceTyped > 0
+      ? (form.priceHasGst ? withoutGst(priceTyped, gstRateOf(item)) : priceTyped) / factor
+      : undefined;
+
+  /** Another unit: the price follows (₹36.58 per ft → ₹120 per m). */
+  const changeUnit = (unitChoice: string) => {
+    const price = parseNumber(form.price);
+    set({
+      unitChoice,
+      ...(price > 0 ? { price: String(round2((price * factorOf(unitChoice)) / factor)) } : {}),
+    });
+  };
 
   const save = () => {
     if (!(typed >= 0) || (kind !== 'adjust' && typed === 0)) {
@@ -140,17 +167,16 @@ export function StockMoveModal({ visible, kind, item, onClose, onSubmit }: Props
               {item.name} · now {formatQty(stock, item.unit)}
             </Text>
 
-            {kind === 'in' && !!buyUnit && perBuyUnit > 0 && (
+            {kind === 'in' && choices.length > 1 && (
               <View style={s.chips}>
-                {chip(unit, !form.useBuyUnit, () => set({ useBuyUnit: false }))}
-                {chip(`${buyUnit} (${perBuyUnit} ${unit})`, form.useBuyUnit, () => set({ useBuyUnit: true }))}
+                {choices.map((c) => chip(unitChoiceLabel(c, item), c.id === choice.id, () => changeUnit(c.id)))}
               </View>
             )}
 
             <View style={s.row}>
               <View style={s.col}>
                 <Text style={[s.label, { color: colors.textSecondary }]}>
-                  {kind === 'adjust' ? `You counted (${unit})` : `How many (${factor > 1 ? buyUnit : unit})`}
+                  {kind === 'adjust' ? `You counted (${unit})` : `How many (${typedUnit})`}
                 </Text>
                 <TextInput
                   style={inputStyle}
@@ -165,7 +191,8 @@ export function StockMoveModal({ visible, kind, item, onClose, onSubmit }: Props
               {kind === 'in' && (
                 <View style={s.col}>
                   <Text style={[s.label, { color: colors.textSecondary }]}>
-                    Buying price per {factor > 1 ? buyUnit : unit}
+                    Buying price per {typedUnit}
+                    {form.priceHasGst ? ' (with GST)' : ''}
                   </Text>
                   <TextInput
                     style={inputStyle}
@@ -178,6 +205,13 @@ export function StockMoveModal({ visible, kind, item, onClose, onSubmit }: Props
                 </View>
               )}
             </View>
+
+            {kind === 'in' && (
+              <View style={s.chips}>
+                {chip('Price before GST', !form.priceHasGst, () => set({ priceHasGst: false }))}
+                {chip(`Price with GST (${gstRateOf(item)}%)`, form.priceHasGst, () => set({ priceHasGst: true }))}
+              </View>
+            )}
 
             {Number.isFinite(change) && change !== 0 && (
               <View
@@ -192,7 +226,7 @@ export function StockMoveModal({ visible, kind, item, onClose, onSubmit }: Props
                     {formatQty(change, item.unit, { sign: true })}
                   </Text>
                   {`  →  stock ${formatQty(after, item.unit)}`}
-                  {unitCost ? `\nBuying price ${formatRupees(unitCost)} per ${unit}` : ''}
+                  {unitCost ? `\nBuying price ${formatRupees(unitCost)} per ${unit} before GST` : ''}
                   {after < 0 ? '\nStock will go below zero and show CHECK until you count it.' : ''}
                 </Text>
               </View>

@@ -15,13 +15,20 @@ import { useTheme } from '../../context/ThemeContext';
 import { formatDateInputAsTyping, formatDateToDMY, parseDateInput } from '../../utils/dateFilters';
 import {
   DEFAULT_GST_RATE,
-  SERVICE_GROUP,
+  FT_PER_M,
+  HOSE_BRAND,
+  HOSE_GROUP,
+  OTHERS_GROUP,
   STOCK_GROUPS,
   STOCK_UNITS,
+  formatRupees,
   itemNameKey,
+  normalizeGroup,
   parseNumber,
+  round2,
   tidyItemName,
   unitShort,
+  withoutGst,
   type StockItem,
   type StockUnit,
 } from '../../utils/stock';
@@ -47,7 +54,7 @@ function initialForm(item: StockItem | null) {
   return {
     name: item?.name ?? '',
     isService: !!item?.isService,
-    group: item?.group ?? '',
+    group: item ? normalizeGroup(item.group) : '',
     brand: item?.brand ?? '',
     partNo: item?.partNo ?? '',
     size: item?.size ?? '',
@@ -57,6 +64,10 @@ function initialForm(item: StockItem | null) {
     hsn: item?.hsn ?? '',
     gstRate: item ? numText(item.gstRate) : String(DEFAULT_GST_RATE),
     buyPrice: numText(item?.buyPrice),
+    /** The buying price is typed per metre (for an item sold in feet) */
+    buyPricePerM: false,
+    /** The buying price is typed with GST included (only the price with GST is known) */
+    buyPriceHasGst: false,
     sellPrice: numText(item?.sellPrice),
     priceIncludesGst: !!item?.priceIncludesGst,
     rack: item?.rack ?? '',
@@ -81,6 +92,28 @@ export function ItemFormModal({ visible, item, allItems, onClose, onSubmit, onDe
 
   const isNew = !item;
   const unit = unitShort(form.unit);
+  const perM = form.buyPricePerM && form.unit === 'ft';
+
+  /** Buying price as saved: per item unit, before GST (typed per metre and/or with GST). */
+  const buyPriceToSave = (typed: number, gstRate: number) => {
+    if (!(typed > 0)) return typed;
+    const perUnit = perM ? typed / FT_PER_M : typed;
+    return round2(form.buyPriceHasGst ? withoutGst(perUnit, Number.isFinite(gstRate) ? gstRate : DEFAULT_GST_RATE) : perUnit);
+  };
+
+  /** Group chip: a hose gets the Global brand (and is counted in feet when new). */
+  const pickGroup = (g: string) =>
+    setForm((f) => {
+      const group = f.group === g ? '' : g;
+      const patch: Partial<typeof f> = { group };
+      if (group === HOSE_GROUP) {
+        if (!f.brand.trim()) patch.brand = HOSE_BRAND;
+        if (isNew && f.unit === 'pcs') patch.unit = 'ft';
+      } else if (f.group === HOSE_GROUP && f.brand.trim() === HOSE_BRAND) {
+        patch.brand = '';
+      }
+      return { ...f, ...patch };
+    });
   const inputStyle = [s.input, { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text }];
 
   const save = () => {
@@ -92,7 +125,7 @@ export function ItemFormModal({ visible, item, allItems, onClose, onSubmit, onDe
     const numbers = {
       buyUnitQty: parseNumber(form.buyUnitQty),
       gstRate: parseNumber(form.gstRate),
-      buyPrice: parseNumber(form.buyPrice),
+      buyPrice: buyPriceToSave(parseNumber(form.buyPrice), parseNumber(form.gstRate)),
       sellPrice: parseNumber(form.sellPrice),
       minStock: parseNumber(form.minStock),
       openingQty: parseNumber(form.openingQty),
@@ -118,7 +151,7 @@ export function ItemFormModal({ visible, item, allItems, onClose, onSubmit, onDe
     const fields: StockItemFields = {
       name,
       isService: form.isService,
-      group: form.isService ? SERVICE_GROUP : form.group || 'Others',
+      group: form.isService ? OTHERS_GROUP : form.group || OTHERS_GROUP,
       brand: form.brand,
       partNo: form.partNo,
       size: form.size,
@@ -211,9 +244,7 @@ export function ItemFormModal({ visible, item, allItems, onClose, onSubmit, onDe
               <>
                 <Text style={[s.label, { color: colors.textSecondary }]}>Group</Text>
                 <View style={s.chips}>
-                  {STOCK_GROUPS.filter((g) => g !== SERVICE_GROUP).map((g) => (
-                    chip(g, form.group === g, () => set({ group: form.group === g ? '' : g }))
-                  ))}
+                  {STOCK_GROUPS.map((g) => chip(g, form.group === g, () => pickGroup(g)))}
                 </View>
               </>
             )}
@@ -231,7 +262,13 @@ export function ItemFormModal({ visible, item, allItems, onClose, onSubmit, onDe
             {!form.isService && (
               <>
                 <Text style={[s.label, { color: colors.textSecondary }]}>Brand</Text>
-                <TextInput style={inputStyle} placeholder="Optional" placeholderTextColor="#999" value={form.brand} onChangeText={(brand) => set({ brand })} />
+                <TextInput
+                  style={inputStyle}
+                  placeholder={form.group === HOSE_GROUP ? HOSE_BRAND : 'Optional'}
+                  placeholderTextColor="#999"
+                  value={form.brand}
+                  onChangeText={(brand) => set({ brand })}
+                />
 
                 <Text style={[s.label, { color: colors.textSecondary }]}>Count and sell in</Text>
                 <View style={s.chips}>
@@ -242,7 +279,7 @@ export function ItemFormModal({ visible, item, allItems, onClose, onSubmit, onDe
 
                 <View style={s.row}>
                   <View style={s.col}>
-                    <Text style={[s.label, { color: colors.textSecondary }]}>Buy in (optional)</Text>
+                    <Text style={[s.label, { color: colors.textSecondary }]}>Buy in rolls/boxes (optional)</Text>
                     <TextInput style={inputStyle} placeholder="e.g. Roll" placeholderTextColor="#999" value={form.buyUnit} onChangeText={(buyUnit) => set({ buyUnit })} />
                   </View>
                   <View style={s.col}>
@@ -257,6 +294,11 @@ export function ItemFormModal({ visible, item, allItems, onClose, onSubmit, onDe
                     />
                   </View>
                 </View>
+                {form.unit === 'ft' ? (
+                  <Text style={[s.hint, { color: colors.textSecondary }]}>
+                    Sold in feet: on purchase bills you can also type metres (1 m = 3.28 ft).
+                  </Text>
+                ) : null}
               </>
             )}
 
@@ -274,7 +316,10 @@ export function ItemFormModal({ visible, item, allItems, onClose, onSubmit, onDe
             <View style={s.row}>
               {!form.isService && (
                 <View style={s.col}>
-                  <Text style={[s.label, { color: colors.textSecondary }]}>Buying price (per {unit})</Text>
+                  <Text style={[s.label, { color: colors.textSecondary }]}>
+                    Buying price (per {perM ? 'm' : unit}
+                    {form.buyPriceHasGst ? ', with GST' : ''})
+                  </Text>
                   <TextInput style={inputStyle} placeholder="₹" placeholderTextColor="#999" keyboardType="decimal-pad" value={form.buyPrice} onChangeText={(buyPrice) => set({ buyPrice })} />
                 </View>
               )}
@@ -285,8 +330,28 @@ export function ItemFormModal({ visible, item, allItems, onClose, onSubmit, onDe
                 <TextInput style={inputStyle} placeholder="₹" placeholderTextColor="#999" keyboardType="decimal-pad" value={form.sellPrice} onChangeText={(sellPrice) => set({ sellPrice })} />
               </View>
             </View>
+            {!form.isService && (
+              <>
+                <View style={s.chips}>
+                  {form.unit === 'ft' && chip('Buying per ft', !perM, () => set({ buyPricePerM: false }))}
+                  {form.unit === 'ft' && chip('per m', perM, () => set({ buyPricePerM: true }))}
+                  {chip('Before GST', !form.buyPriceHasGst, () => set({ buyPriceHasGst: false }))}
+                  {chip('With GST', form.buyPriceHasGst, () => set({ buyPriceHasGst: true }))}
+                </View>
+                {(perM || form.buyPriceHasGst) && parseNumber(form.buyPrice) > 0 ? (
+                  <Text style={[s.hint, { color: colors.textSecondary }]}>
+                    {`Saved as ${formatRupees(buyPriceToSave(parseNumber(form.buyPrice), parseNumber(form.gstRate)))} per ${unit} before GST.`}
+                  </Text>
+                ) : null}
+              </>
+            )}
             <View style={[s.switchRow, { borderColor: colors.border }]}>
-              <Text style={[s.switchText, { color: colors.text }]}>Selling price includes GST (MRP)</Text>
+              <View style={{ flex: 1 }}>
+                <Text style={[s.switchText, { color: colors.text }]}>MRP item: selling price always includes GST</Text>
+                <Text style={[s.switchSub, { color: colors.textSecondary }]}>
+                  Off: the same price, with GST inside or extra, as each customer is billed
+                </Text>
+              </View>
               <Switch
                 value={form.priceIncludesGst}
                 onValueChange={(priceIncludesGst) => set({ priceIncludesGst })}

@@ -3,6 +3,7 @@ import * as ImagePicker from 'expo-image-picker';
 import * as DocumentPicker from 'expo-document-picker';
 import * as Sharing from 'expo-sharing';
 import * as Print from 'expo-print';
+import { showMessage } from './dialogs';
 
 export interface BillAttachment {
   type: 'image' | 'pdf';
@@ -244,6 +245,34 @@ export async function pickBillFromDocument(): Promise<BillAttachment | null> {
   } catch (error) {
     console.error('Error picking document:', error);
     Alert.alert('Document Error', 'Could not read document. Please try again.');
+    return null;
+  }
+}
+
+/**
+ * A PDF bill picked to be read ("Fill from bill PDF"): its base64 for reading, and the bill
+ * attachment for the entry when it is small enough to store (500 KB).
+ */
+export async function pickBillPdfToRead(): Promise<{ base64: string; attachment: BillAttachment | null } | null> {
+  try {
+    const result = await DocumentPicker.getDocumentAsync({ type: ['application/pdf'], copyToCacheDirectory: true });
+    if (result.canceled || !result.assets || result.assets.length === 0) return null;
+    const asset = result.assets[0];
+    if (asset.size && asset.size > 8 * 1024 * 1024) {
+      showMessage('File too large', 'This PDF is more than 8 MB. Choose the bill PDF itself.');
+      return null;
+    }
+    const data = await uriToDataUrl(asset.uri, 'application/pdf');
+    const base64 = data.slice(data.indexOf(',') + 1);
+    const size = typeof asset.size === 'number' && asset.size > 0 ? asset.size : Math.round((base64.length * 3) / 4);
+    const attachment: BillAttachment | null =
+      size <= 500 * 1024
+        ? { type: 'pdf', name: asset.name || 'Bill.pdf', data, mimeType: 'application/pdf', size }
+        : null;
+    return { base64, attachment };
+  } catch (error) {
+    console.error('Error picking bill PDF:', error);
+    showMessage('PDF not opened', 'Could not open this PDF. Please try again.');
     return null;
   }
 }

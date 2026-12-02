@@ -30,3 +30,16 @@ export function toTitleCase(text: string): string {
  * text under them duplicates letters ("Shaik Sadik" → "Shaik Ssadik").
  * Instead use `autoCapitalize="words"` on the input and apply `toTitleCase` on blur / save.
  */
+
+/**
+ * An amount with Indian commas (lakhs, crores), the same on every phone:
+ * 100000 → "1,00,000", 1234.5 → "1,234.50".
+ */
+export function formatIndianAmount(value: number): string {
+  const n = Math.round((Number(value) || 0) * 100) / 100;
+  const [whole, paise] = Math.abs(n).toFixed(2).split('.');
+  const last3 = whole.slice(-3);
+  const rest = whole.slice(0, -3);
+  const grouped = rest ? `${rest.replace(/\B(?=(\d{2})+$)/g, ',')},${last3}` : last3;
+  return `${n < 0 ? '-' : ''}${grouped}${paise === '00' ? '' : `.${paise}`}`;
+}

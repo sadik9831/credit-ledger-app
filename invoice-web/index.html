@@ -6,7 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <link rel="icon" href="favicon.png">
   <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
-  <link rel="stylesheet" href="style.css?v=5.2">
+  <link rel="stylesheet" href="style.css?v=5.4">
 </head>
 <body>
 
@@ -173,6 +173,11 @@
 </div>
 
   <div class="items-section">
+  <label id="gst-included-row" class="gst-included-row pdf-hide">
+    <input type="checkbox" id="gst-included" onchange="onGstIncludedChange()" />
+    <span><strong>This customer's prices include GST</strong>
+      <small id="gst-included-hint">Not ticked: a stock item's price is the Rate, and GST is added on top.</small></span>
+  </label>
   <div class="table-scroll">
   <table class="invoice-table">
     <thead>
@@ -316,7 +321,7 @@
 </div>
 
 <script src="ocr.js?v=3.3"></script>
-<script src="script.js?v=5.2"></script>
-<script type="module" src="firebase-data.js?v=3.7"></script>
+<script src="script.js?v=5.4"></script>
+<script type="module" src="firebase-data.js?v=3.8"></script>
 </body>
 </html>

@@ -55,9 +55,10 @@ export function BulkCountModal({ items, onClose, onSave }: Props) {
       >
         <Pressable style={s.modalBackdrop} onPress={onClose} accessibilityLabel="Close" />
         <View style={[s.modalContent, { backgroundColor: colors.surface, height: '92%' }]}>
-          <Text style={[s.modalTitle, { color: colors.text }]}>Type counts ({items.length} items)</Text>
+          <Text style={[s.modalTitle, { color: colors.text }]}>Update stock ({items.length} items)</Text>
           <Text style={[s.modalSubtitle, { color: colors.textSecondary }]}>
-            Type how many you have of each. Empty boxes are left as they are.
+            Count what is on the shelf and type it. The app adds or takes away the difference and notes it as
+            {' "Stock count" in the item history. Empty boxes are left as they are.'}
           </Text>
           <ScrollView style={{ flex: 1 }} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
             {items.map((item, index) => {

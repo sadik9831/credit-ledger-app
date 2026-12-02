@@ -61,7 +61,7 @@ import {
 import { saveInBackground, balanceEffect, previewPartyBalance } from '../../utils/offlineWrites';
 import { useIsOffline } from '../../utils/network';
 import { toTitleCase } from '../../utils/textFormatting';
-import { InvoiceGeneratorModal } from '../../components/InvoiceGeneratorModal';
+import { InvoiceGeneratorModal, type EditableInvoice } from '../../components/InvoiceGeneratorModal';
 import { BillAttachment } from '../../utils/billAttachment';
 import { stageTransactionAttachment, deleteAttachment } from '../../utils/attachments';
 import {
@@ -78,6 +78,8 @@ interface Customer {
   isFavorite?: boolean;
   // Linked billing name (e.g. a company): its bills go into this customer's account
   ledgerCustomerId?: string;
+  // Prices for this customer include GST (else + GST); remembered from their last GST invoice
+  pricesIncludeGst?: boolean;
   // Summary kept up to date by the background ledger sync (no need to load every transaction)
   currentBalance?: number;
   txnCount?: number;
@@ -124,7 +126,17 @@ interface Transaction {
   // Bill made out to a linked billing name (e.g. the owner's company), booked in this account
   billedToCustomerId?: string | null;
   billedToName?: string | null;
+  // Made by the GST invoice website (edited there), or by New Invoice in the app
+  source?: string;
+  invoiceId?: string;
+  pricesIncludeTax?: boolean;
+  customerName?: string;
+  customerPhone?: string;
 }
+
+/** An invoice made with New Invoice in the app: it opens again in the invoice form to change it. */
+const isAppInvoice = (t: Transaction) =>
+  t.type === 'credit' && (t.items || []).length > 0 && t.source !== 'invoice-web' && !t.invoiceId;
 
 // Cross-platform confirm that can be awaited: true = confirmed
 const askToConfirm = (title: string, message: string, confirmText: string, destructive = false) =>
@@ -181,6 +193,13 @@ export default function CustomersScreen() {
   };
   const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
 
+  // The open customer's "prices include GST" follows the list (saving a GST invoice remembers it),
+  // so the next invoice and the Edit window start the same way
+  const liveGstMode = selectedCustomer ? customers.find((c) => c.id === selectedCustomer.id)?.pricesIncludeGst : undefined;
+  if (selectedCustomer && liveGstMode !== undefined && liveGstMode !== !!selectedCustomer.pricesIncludeGst) {
+    setSelectedCustomer({ ...selectedCustomer, pricesIncludeGst: liveGstMode });
+  }
+
   // "Customers" in the menu (and the dashboard card) opens the list, not the customer seen last:
   // they open this screen with a new ?list=<time>
   const { list: listRequest } = useLocalSearchParams<{ list?: string }>();
@@ -210,6 +229,8 @@ export default function CustomersScreen() {
   const [showEditCustomerModal, setShowEditCustomerModal] = useState(false);
   const [showTransactionModal, setShowTransactionModal] = useState(false);
   const [showInvoiceModal, setShowInvoiceModal] = useState(false);
+  // A saved invoice opened again in the invoice form
+  const [editingInvoice, setEditingInvoice] = useState<EditableInvoice | null>(null);
   const [newlyAddedIds, setNewlyAddedIds] = useState<string[]>([]);
   const [viewingTransaction, setViewingTransaction] = useState<Transaction | null>(null);
   const [editingTransactionId, setEditingTransactionId] = useState<string | null>(null);
@@ -249,6 +270,7 @@ export default function CustomersScreen() {
     name: '',
     phone: '',
     place: '',
+    pricesIncludeGst: false,
   });
 
   // "Move all transactions to another customer" (the same customer added twice)
@@ -403,6 +425,7 @@ export default function CustomersScreen() {
       name: customer.name || '',
       phone: customer.phone || '',
       place: customer.place || '',
+      pricesIncludeGst: !!customer.pricesIncludeGst,
     });
     setShowMovePicker(false);
     setMoveSearch('');
@@ -423,6 +446,7 @@ export default function CustomersScreen() {
           name: toTitleCase(editCustomerData.name.trim()),
           phone: editCustomerData.phone.trim(),
           place: toTitleCase(editCustomerData.place.trim()),
+          pricesIncludeGst: editCustomerData.pricesIncludeGst,
         }),
         'customer details'
       );
@@ -691,6 +715,12 @@ export default function CustomersScreen() {
   };
 
   const editTransaction = (transaction: Transaction) => {
+    // An invoice from New Invoice: change its items, prices and GST in the invoice form
+    if (isAppInvoice(transaction)) {
+      setEditingInvoice(transaction as EditableInvoice);
+      setShowInvoiceModal(true);
+      return;
+    }
     setEditingTransactionId(transaction.id);
     setTransactionData({
       type: transaction.type,
@@ -1124,6 +1154,33 @@ export default function CustomersScreen() {
               placeholderTextColor="#999"
             />
 
+            {/* GST invoices for this customer: prices with GST inside, or GST added on top */}
+            <TouchableOpacity
+              style={[
+                styles.input,
+                {
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 10,
+                  backgroundColor: editCustomerData.pricesIncludeGst ? colors.primarySoft : colors.inputBg,
+                  borderColor: editCustomerData.pricesIncludeGst ? colors.primary : colors.border,
+                },
+              ]}
+              onPress={() => setEditCustomerData((prev) => ({ ...prev, pricesIncludeGst: !prev.pricesIncludeGst }))}
+              accessibilityRole="checkbox"
+              accessibilityState={{ checked: editCustomerData.pricesIncludeGst }}
+            >
+              <Text style={{ fontSize: 18, color: colors.primary }}>{editCustomerData.pricesIncludeGst ? '☑' : '☐'}</Text>
+              <View style={{ flex: 1 }}>
+                <Text style={{ fontSize: 14, fontWeight: '700', color: colors.text }}>Prices include GST</Text>
+                <Text style={{ fontSize: 11.5, color: colors.textSecondary }}>
+                  {editCustomerData.pricesIncludeGst
+                    ? 'Hose at ₹120: this customer pays ₹120 (GST inside).'
+                    : 'Hose at ₹120: this customer pays ₹120 + GST.'}
+                </Text>
+              </View>
+            </TouchableOpacity>
+
             <View style={styles.buttonGroup}>
               <TouchableOpacity
                 style={[styles.cancelButton, { backgroundColor: colors.surfaceSecondary }]}
@@ -1527,7 +1584,10 @@ export default function CustomersScreen() {
 
             <TouchableOpacity
               style={[styles.toolBtn, { backgroundColor: colors.accent }]}
-              onPress={() => setShowInvoiceModal(true)}
+              onPress={() => {
+                setEditingInvoice(null);
+                setShowInvoiceModal(true);
+              }}
             >
               <Text style={styles.toolBtnText}>🧾 New Invoice</Text>
             </TouchableOpacity>
@@ -2349,7 +2409,11 @@ export default function CustomersScreen() {
         {/* Invoice Generator Modal for this customer */}
         <InvoiceGeneratorModal
           visible={showInvoiceModal}
-          onClose={() => setShowInvoiceModal(false)}
+          onClose={() => {
+            setShowInvoiceModal(false);
+            setEditingInvoice(null);
+          }}
+          editInvoice={editingInvoice}
           initialCustomer={selectedCustomer}
           customers={customers}
           userId={user?.uid}

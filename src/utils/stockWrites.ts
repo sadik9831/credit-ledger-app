@@ -6,11 +6,13 @@
  * `increment`, so two phones selling the same item at the same time both count. The background
  * stock sync (useStockSync) re-adds the lines once online and corrects any difference.
  */
-import { collection, doc, getDocs, increment, query, where, writeBatch } from '../firebase/firestore';
+import { arrayUnion, collection, doc, getDocs, increment, query, where, writeBatch } from '../firebase/firestore';
 import { db } from '../firebaseConfig';
 import { saveInBackground } from './offlineWrites';
 import {
-  SERVICE_GROUP,
+  HOSE_BRAND,
+  HOSE_GROUP,
+  OTHERS_GROUP,
   STOCK_ITEMS,
   STOCK_MOVES,
   nextAverageCost,
@@ -301,16 +303,19 @@ export function createStockItemsWithCounts(
     list.slice(i, i + perBatch).forEach(({ fields, openingQty }) => {
       const itemRef = doc(collection(db, STOCK_ITEMS));
       const qty = !fields.isService && openingQty && openingQty > 0 ? round3(openingQty) : 0;
+      // A buying price typed with the count values the opening stock
+      const cost = qty > 0 && Number(fields.buyPrice) > 0 ? round2(Number(fields.buyPrice)) : undefined;
       batch.set(itemRef, {
         ...cleanFields(fields),
         userId,
         stock: qty,
-        avgCost: null,
+        avgCost: cost ?? null,
         createdAt: now,
         updatedAt: now,
       });
       if (qty > 0) {
         batch.set(doc(collection(db, STOCK_MOVES)), {
+          ...cleanFields({ unitCost: cost }),
           userId,
           itemId: itemRef.id,
           type: 'opening',
@@ -355,18 +360,36 @@ export function saveStockCounts(userId: string, counts: { item: StockItem; count
 }
 
 /**
- * Moves many items to a group. "Services" makes them services (a price, no stock counted);
- * any other group makes them stock items.
+ * Moves many items to a group. Lubricants / Spares / Hose / Fittings are stock items; Others
+ * keeps services as services. Hoses without a brand get the Global brand.
  */
-export function setItemsGroup(itemIds: string[], group: string): void {
+export function setItemsGroup(items: Pick<StockItem, 'id' | 'brand'>[], group: string): void {
   const now = new Date();
-  for (let i = 0; i < itemIds.length; i += BATCH_SIZE) {
+  for (let i = 0; i < items.length; i += BATCH_SIZE) {
     const batch = writeBatch(db);
-    itemIds.slice(i, i + BATCH_SIZE).forEach((id) =>
-      batch.update(doc(db, STOCK_ITEMS, id), { group, isService: group === SERVICE_GROUP, updatedAt: now })
+    items.slice(i, i + BATCH_SIZE).forEach((item) =>
+      batch.update(doc(db, STOCK_ITEMS, item.id), {
+        group,
+        ...(group === OTHERS_GROUP ? {} : { isService: false }),
+        ...(group === HOSE_GROUP && !(item.brand || '').trim() ? { brand: HOSE_BRAND } : {}),
+        updatedAt: now,
+      })
     );
     saveInBackground(batch.commit(), 'items');
   }
+}
+
+/**
+ * Remembers the names items have on vendor bills read from PDFs, so the next bill from that
+ * vendor matches them by itself.
+ */
+export function rememberBillNames(names: { itemId: string; billName: string }[]): void {
+  if (!names.length) return;
+  const batch = writeBatch(db);
+  names.forEach(({ itemId, billName }) =>
+    batch.update(doc(db, STOCK_ITEMS, itemId), { billNames: arrayUnion(billName.trim()), updatedAt: new Date() })
+  );
+  saveInBackground(batch.commit(), 'items');
 }
 
 /** Deletes many items with all their stock lines. Returns how many lines were deleted too. */

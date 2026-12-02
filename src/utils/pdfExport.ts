@@ -4,6 +4,7 @@ import { Platform, Alert } from 'react-native';
 import * as XLSX from 'xlsx';
 import { BusinessProfile } from '../context/BusinessContext';
 import { formatDate, formatDateForFileName } from './dateFilters';
+import { formatIndianAmount } from './textFormatting';
 
 interface TransactionItem {
   id: string;
@@ -92,7 +93,7 @@ export async function exportCustomerStatementPDF(
             <td style="padding: 10px; border-bottom: 1px solid #E2E8F0; text-align: right; font-weight: bold; color: ${
               isCredit ? '#15803D' : '#6B21A8'
             };">
-              ${isCredit ? '+' : '-'} ₹${t.amount.toLocaleString('en-IN')}
+              ${isCredit ? '+' : '-'} ₹${formatIndianAmount(t.amount)}
             </td>
           </tr>
         `;
@@ -233,7 +234,7 @@ export async function exportCustomerStatementPDF(
             <div class="card" style="border-left: 4px solid ${balance > 0 ? '#10B981' : balance < 0 ? '#EF4444' : '#64748B'};">
               <div class="card-title">Net Outstanding Balance</div>
               <div class="card-content" style="font-size: 22px; color: ${balance > 0 ? '#10B981' : balance < 0 ? '#EF4444' : '#64748B'};">
-                ₹${Math.abs(balance).toLocaleString('en-IN')}
+                ₹${formatIndianAmount(Math.abs(balance))}
               </div>
               <div style="font-size: 12px; font-weight: 600; color: #64748B; margin-top: 4px;">
                 ${balance > 0 ? '⬆ Customer Owes' : balance < 0 ? '⬇ You Owe Customer' : '✔ Settled'}
@@ -245,13 +246,13 @@ export async function exportCustomerStatementPDF(
             <div class="summary-pill" style="background-color: #DCFCE7;">
               <div style="font-size: 11px; color: #166534; font-weight: 600;">Total Purchases (Credit)</div>
               <div style="font-size: 18px; color: #15803D; font-weight: bold; margin-top: 2px;">
-                ₹${totalCredit.toLocaleString('en-IN')}
+                ₹${formatIndianAmount(totalCredit)}
               </div>
             </div>
             <div class="summary-pill" style="background-color: #F3E8FF;">
               <div style="font-size: 11px; color: #6B21A8; font-weight: 600;">Total Payments Received</div>
               <div style="font-size: 18px; color: #7E22CE; font-weight: bold; margin-top: 2px;">
-                ₹${totalPayment.toLocaleString('en-IN')}
+                ₹${formatIndianAmount(totalPayment)}
               </div>
             </div>
             <div class="summary-pill" style="background-color: #E3F1EF;">
@@ -335,7 +336,7 @@ export async function exportVendorStatementPDF(
             <td style="padding: 10px; border-bottom: 1px solid #E2E8F0; text-align: right; font-weight: bold; color: ${
               isDebit ? '#C2410C' : '#6B21A8'
             };">
-              ${isDebit ? '+' : '-'} ₹${t.amount.toLocaleString('en-IN')}
+              ${isDebit ? '+' : '-'} ₹${formatIndianAmount(t.amount)}
             </td>
           </tr>
         `;
@@ -474,7 +475,7 @@ export async function exportVendorStatementPDF(
             <div class="card" style="border-left: 4px solid #C2410C;">
               <div class="card-title">Net Payable Balance</div>
               <div class="card-content" style="font-size: 22px; color: #C2410C;">
-                ₹${Math.abs(balance).toLocaleString('en-IN')}
+                ₹${formatIndianAmount(Math.abs(balance))}
               </div>
               <div style="font-size: 12px; font-weight: 600; color: #64748B; margin-top: 4px;">
                 ${balance > 0 ? '⬆ You Owe Vendor' : balance < 0 ? '⬇ Vendor Owes You' : '✔ Settled'}
@@ -486,13 +487,13 @@ export async function exportVendorStatementPDF(
             <div class="summary-pill" style="background-color: #FFEDD5;">
               <div style="font-size: 11px; color: #9A3412; font-weight: 600;">Total Purchases</div>
               <div style="font-size: 18px; color: #C2410C; font-weight: bold; margin-top: 2px;">
-                ₹${totalDebit.toLocaleString('en-IN')}
+                ₹${formatIndianAmount(totalDebit)}
               </div>
             </div>
             <div class="summary-pill" style="background-color: #F3E8FF;">
               <div style="font-size: 11px; color: #6B21A8; font-weight: 600;">Total Payments Made</div>
               <div style="font-size: 18px; color: #7E22CE; font-weight: bold; margin-top: 2px;">
-                ₹${totalPayment.toLocaleString('en-IN')}
+                ₹${formatIndianAmount(totalPayment)}
               </div>
             </div>
             <div class="summary-pill" style="background-color: #E3F1EF;">
@@ -569,7 +570,7 @@ export async function exportReportsPDF(
             <td style="padding: 8px; border-bottom: 1px solid #E2E8F0; text-align: right; font-weight: bold; color: ${
               isPos ? '#10B981' : '#8B5CF6'
             };">
-              ${isPos ? '+' : '-'} ₹${t.amount.toLocaleString('en-IN')}
+              ${isPos ? '+' : '-'} ₹${formatIndianAmount(t.amount)}
             </td>
           </tr>
         `;
@@ -602,15 +603,15 @@ export async function exportReportsPDF(
           <div class="kpis">
             <div class="kpi" style="background: #DCFCE7;">
               <div style="font-size: 11px; color: #15803D;">Customer Credits</div>
-              <div style="font-size: 16px; font-weight: bold; color: #15803D;">₹${totals.totalCredit.toLocaleString('en-IN')}</div>
+              <div style="font-size: 16px; font-weight: bold; color: #15803D;">₹${formatIndianAmount(totals.totalCredit)}</div>
             </div>
             <div class="kpi" style="background: #FFEDD5;">
               <div style="font-size: 11px; color: #C2410C;">Vendor Debits</div>
-              <div style="font-size: 16px; font-weight: bold; color: #C2410C;">₹${totals.totalDebit.toLocaleString('en-IN')}</div>
+              <div style="font-size: 16px; font-weight: bold; color: #C2410C;">₹${formatIndianAmount(totals.totalDebit)}</div>
             </div>
             <div class="kpi" style="background: #F3E8FF;">
               <div style="font-size: 11px; color: #7E22CE;">Total Payments</div>
-              <div style="font-size: 16px; font-weight: bold; color: #7E22CE;">₹${totals.totalPayment.toLocaleString('en-IN')}</div>
+              <div style="font-size: 16px; font-weight: bold; color: #7E22CE;">₹${formatIndianAmount(totals.totalPayment)}</div>
             </div>
           </div>
 

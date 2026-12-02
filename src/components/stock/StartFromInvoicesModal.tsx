@@ -6,7 +6,8 @@ import { useTheme } from '../../context/ThemeContext';
 import { getTransactionTimestamp } from '../../utils/dateFilters';
 import {
   DEFAULT_GST_RATE,
-  SERVICE_GROUP,
+  HOSE_BRAND,
+  HOSE_GROUP,
   collectItemSuggestions,
   formatRupees,
   guessGroup,
@@ -124,7 +125,8 @@ export function StartFromInvoicesModal({ visible, userId, existingNames, onClose
     const fields: StockItemFields[] = [...items, ...services].map((x) => ({
       name: x.name,
       isService: x.kind === 'service',
-      group: x.kind === 'service' ? SERVICE_GROUP : x.group,
+      group: x.group,
+      ...(x.kind === 'item' && x.group === HOSE_GROUP ? { brand: HOSE_BRAND } : {}),
       unit: 'pcs',
       gstRate: x.gstRate ?? DEFAULT_GST_RATE,
       sellPrice: x.lastSellRate,
@@ -160,7 +162,7 @@ export function StartFromInvoicesModal({ visible, userId, existingNames, onClose
               Billed {x.count}×
               {x.lastSellRate ? ` · last ${formatRupees(x.lastSellRate)}` : ''}
               {x.lastBuyRate ? ` · bought at ${formatRupees(x.lastBuyRate)}` : ''}
-              {x.kind !== 'skip' ? ` · ${x.kind === 'service' ? SERVICE_GROUP : x.group}` : ''}
+              {x.kind !== 'skip' ? ` · ${x.kind === 'service' ? 'Service' : x.group}` : ''}
             </Text>
             {x.reason ? <Text style={{ fontSize: 11, color: colors.accent, marginTop: 2 }}>{x.reason}</Text> : null}
             <View style={{ flexDirection: 'row', gap: 6, marginTop: 8 }}>

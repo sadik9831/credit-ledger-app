@@ -29,20 +29,41 @@ export const STOCK_UNITS: { id: StockUnit; label: string; short: string }[] = [
 
 export const unitShort = (unit?: string) => STOCK_UNITS.find((u) => u.id === unit)?.short ?? (unit || 'pcs');
 
-export const SERVICE_GROUP = 'Services';
-export const STOCK_GROUPS = [
-  'Hoses',
-  'Fittings',
-  'Ferrules',
-  'Seals & O-rings',
-  'Oil & grease',
-  'Pumps & valves',
-  'Machine parts',
-  SERVICE_GROUP,
-  'Others',
-];
+export const HOSE_GROUP = 'Hose';
+export const OTHERS_GROUP = 'Others';
+/** The only groups (services are kept in Others: they are marked "Service" on the item itself) */
+export const STOCK_GROUPS = ['Lubricants', 'Spares', HOSE_GROUP, 'Fittings', OTHERS_GROUP];
+/** Brand filled in for a hose when none is typed */
+export const HOSE_BRAND = 'Global';
+
+/** Groups used before (Dec 2026) → the group they belong to now. */
+const OLD_GROUPS: Record<string, string> = {
+  hoses: HOSE_GROUP,
+  hose: HOSE_GROUP,
+  ferrules: 'Fittings',
+  'seals & o-rings': 'Spares',
+  'pumps & valves': 'Spares',
+  'machine parts': 'Spares',
+  'oil & grease': 'Lubricants',
+  services: OTHERS_GROUP,
+};
+
+/** The item's group as one of STOCK_GROUPS (old names are moved to their new group). */
+export function normalizeGroup(group?: string): string {
+  const name = (group || '').trim().toLowerCase();
+  return STOCK_GROUPS.find((g) => g.toLowerCase() === name) ?? OLD_GROUPS[name] ?? OTHERS_GROUP;
+}
+
+/** 1 metre = 3.2808 feet */
+export const FT_PER_M = 1 / 0.3048;
 
 export const DEFAULT_GST_RATE = 18;
+
+/** GST % of an item (18 when not set). */
+export function gstRateOf(item?: Pick<StockItem, 'gstRate'>): number {
+  const rate = Number(item?.gstRate);
+  return item?.gstRate !== undefined && item?.gstRate !== null && Number.isFinite(rate) ? rate : DEFAULT_GST_RATE;
+}
 
 export interface StockItem {
   id: string;
@@ -63,8 +84,13 @@ export interface StockItem {
   buyPrice?: number;
   /** Selling price per unit */
   sellPrice?: number;
-  /** true = sellPrice already includes GST (MRP) */
+  /**
+   * true = MRP item (e.g. oil cans): sellPrice always includes GST, for every customer.
+   * false = the same price, with GST inside or added on top depending on the customer.
+   */
   priceIncludesGst?: boolean;
+  /** Names this item had on vendor bills read from PDFs ("HYD HOSE 1/2 2SN"), to match it next time */
+  billNames?: string[];
   rack?: string;
   /** Low-stock alert below this */
   minStock?: number;
@@ -143,15 +169,18 @@ export function stockChangeByItem(oldMoves: Pick<StockMove, 'itemId' | 'qty'>[],
 }
 
 /**
- * Selling price for an invoice line from the item card: before GST, or with GST when the invoice
- * is typed with prices that include GST.
+ * Selling price for a bill line from the item card, as typed on a bill whose prices include GST
+ * (`invoiceIncludesGst`) or have GST added on top.
+ *  - Normal item: the same price both ways. The customer decides: ₹120 with GST inside, or
+ *    ₹120 + GST.
+ *  - MRP item (priceIncludesGst): GST is always inside, so on a "+ GST" bill the price before GST
+ *    is filled (MRP ÷ 1.18) and the customer still pays the MRP.
  */
 export function sellPriceFor(item: Pick<StockItem, 'sellPrice' | 'priceIncludesGst' | 'gstRate'>, invoiceIncludesGst: boolean): number {
   const price = Number(item.sellPrice) || 0;
   if (!price) return 0;
-  const rate = Number.isFinite(Number(item.gstRate)) ? Number(item.gstRate) : DEFAULT_GST_RATE;
-  if (!!item.priceIncludesGst === invoiceIncludesGst) return round2(price);
-  return invoiceIncludesGst ? round2(price * (1 + rate / 100)) : round2(price / (1 + rate / 100));
+  if (!item.priceIncludesGst || invoiceIncludesGst) return round2(price);
+  return round2(price / (1 + gstRateOf(item) / 100));
 }
 
 /** A line on a purchase bill or counter sale, as typed (qty and rate as text; rate per the chosen unit). */
@@ -160,16 +189,52 @@ export interface EditableStockLine {
   itemId: string;
   qty: string;
   rate: string;
-  /** Typed in the buying unit (e.g. rolls) instead of the item's own unit (feet) */
-  inBuyUnit?: boolean;
+  /** Unit the qty and rate are typed in: '' = the item's own unit; see unitChoices */
+  unitChoice?: string;
 }
 
-/** How many of the item's own unit one typed unit is (1 roll = 50 ft → 50). */
-export const lineUnitFactor = (line: Pick<EditableStockLine, 'inBuyUnit'>, item?: Pick<StockItem, 'buyUnitQty'>) =>
-  line.inBuyUnit && Number(item?.buyUnitQty) > 0 ? Number(item?.buyUnitQty) : 1;
+/** A unit a quantity can be typed in, and how many of the item's own unit one of it is. */
+export interface UnitChoice {
+  /** '' = the item's own unit · 'm' / 'ft' = metres / feet · 'buy' = the item's buying unit (roll) */
+  id: string;
+  label: string;
+  factor: number;
+}
+
+const METRE_NAMES = /^(m|mtrs?|meters?|metres?)$/i;
+
+/** Units an item can be bought in: its own unit, metres for an item sold in feet (and the other
+ * way round), and its buying unit (Roll of 50 ft) when one is set. */
+export function unitChoices(item?: Pick<StockItem, 'unit' | 'buyUnit' | 'buyUnitQty'>): UnitChoice[] {
+  const choices: UnitChoice[] = [{ id: '', label: unitShort(item?.unit), factor: 1 }];
+  if (!item) return choices;
+  if (item.unit === 'ft') choices.push({ id: 'm', label: 'm', factor: FT_PER_M });
+  if (item.unit === 'm') choices.push({ id: 'ft', label: 'ft', factor: 1 / FT_PER_M });
+  const buyUnit = (item.buyUnit || '').trim();
+  const per = Number(item.buyUnitQty);
+  const sameAsMetre = METRE_NAMES.test(buyUnit) && item.unit === 'ft';
+  if (buyUnit && per > 0 && !sameAsMetre) choices.push({ id: 'buy', label: buyUnit, factor: per });
+  return choices;
+}
+
+/** Unit a purchase is typed in at first: hoses are sold in feet but bought in metres. */
+export const defaultBuyChoice = (item?: Pick<StockItem, 'unit'>) => (item?.unit === 'ft' ? 'm' : '');
+
+/** "m", "ft", "Roll (50 ft)" */
+export function unitChoiceLabel(choice: UnitChoice, item?: Pick<StockItem, 'unit'>): string {
+  return choice.id === 'buy' ? `${choice.label} (${formatQty(choice.factor, item?.unit)})` : choice.label;
+}
+
+/** How many of the item's own unit one typed unit is (1 roll = 50 ft → 50, 1 m = 3.28 ft). */
+export function lineUnitFactor(line: Pick<EditableStockLine, 'unitChoice'>, item?: Pick<StockItem, 'unit' | 'buyUnit' | 'buyUnitQty'>) {
+  return unitChoices(item).find((c) => c.id === (line.unitChoice || ''))?.factor ?? 1;
+}
+
+/** Price without GST, from a price that includes GST at `gstRate` %. */
+export const withoutGst = (price: number, gstRate: number) => price / (1 + (Number(gstRate) || 0) / 100);
 
 /** Quantity, price per item unit and line total of a typed line. */
-export function lineFigures(line: EditableStockLine, item?: Pick<StockItem, 'buyUnitQty'>) {
+export function lineFigures(line: EditableStockLine, item?: Pick<StockItem, 'unit' | 'buyUnit' | 'buyUnitQty'>) {
   const factor = lineUnitFactor(line, item);
   const typedQty = parseNumber(line.qty);
   const typedRate = parseNumber(line.rate);
@@ -182,6 +247,45 @@ export function lineFigures(line: EditableStockLine, item?: Pick<StockItem, 'buy
     rate: factor ? rateTyped / factor : rateTyped,
     total: round2(qtyTyped * rateTyped),
   };
+}
+
+/** One purchase bill line worked out: qty in the item's unit, buying price and total before GST. */
+export interface PurchaseLineFigures {
+  line: EditableStockLine;
+  qty: number;
+  /** Per item unit, before GST */
+  rate: number;
+  /** Before GST */
+  total: number;
+}
+
+/**
+ * A purchase bill's items, amounts and GST. The rates are typed before GST, or with GST included
+ * (`ratesIncludeGst`: when only the price with GST is known); stock always gets the price
+ * before GST.
+ */
+export function purchaseBillFigures(
+  lines: EditableStockLine[],
+  itemsById: Map<string, Pick<StockItem, 'unit' | 'buyUnit' | 'buyUnitQty'>>,
+  gstRate: number,
+  ratesIncludeGst: boolean
+): { lines: PurchaseLineFigures[]; subtotal: number; tax: number; total: number } {
+  const rate = Math.max(0, Number(gstRate) || 0);
+  let typedSum = 0;
+  const figures = lines.map((line) => {
+    const f = lineFigures(line, itemsById.get(line.itemId));
+    typedSum += f.total;
+    return ratesIncludeGst
+      ? { line, qty: f.qty, rate: withoutGst(f.rate, rate), total: round2(withoutGst(f.total, rate)) }
+      : { line, qty: f.qty, rate: f.rate, total: f.total };
+  });
+  typedSum = round2(typedSum);
+  if (ratesIncludeGst) {
+    const subtotal = round2(withoutGst(typedSum, rate));
+    return { lines: figures, subtotal, tax: round2(typedSum - subtotal), total: typedSum };
+  }
+  const tax = round2((typedSum * rate) / 100);
+  return { lines: figures, subtotal: typedSum, tax, total: round2(typedSum + tax) };
 }
 
 /** Stock items matching what is typed in an item box, best first (name starts with it, then A–Z). */
@@ -329,38 +433,52 @@ export function tidyItemName(name: string): string {
     .trim();
 }
 
+/** One line of "Add many items": name, then today's count, buying price (cp), selling price (sp). */
+export interface ItemLine {
+  name: string;
+  qty?: number;
+  buyPrice?: number;
+  sellPrice?: number;
+}
+
+/** "120", "₹120", "" (left empty) — a figure after the name. */
+function itemLineFigure(text: string): number | null | undefined {
+  const t = text.replace(/₹|rs\.?/gi, '').trim();
+  if (!t) return null;
+  const n = Number(t);
+  return Number.isFinite(n) && n >= 0 ? n : undefined;
+}
+
 /**
- * "Add many items": one item per line, optionally with today's count after the last comma
- * ("Hose 1/2" R2, 50"). Names already in the list, or typed twice, are left out.
+ * "Add many items": one item per line — name, count, cp, sp — the figures optional and any of
+ * them left empty ("Hose 1/2" R2,100,45,60", "Hose 3/8" R2,50", "Ferrule,,9,25"). A name with a
+ * comma in it stays whole ("Seal kit, JCB 3DX"). Names already in the list, or typed twice, are
+ * left out.
  */
-export function parseItemLines(
-  text: string,
-  existingNames: string[]
-): { items: { name: string; qty?: number }[]; duplicates: string[] } {
+export function parseItemLines(text: string, existingNames: string[]): { items: ItemLine[]; duplicates: string[] } {
   const seen = new Set(existingNames.map(itemNameKey));
-  const items: { name: string; qty?: number }[] = [];
+  const items: ItemLine[] = [];
   const duplicates: string[] = [];
   for (const line of (text || '').split(/\r?\n/)) {
-    let namePart = line;
-    let qty: number | undefined;
-    const comma = line.lastIndexOf(',');
-    if (comma > 0) {
-      const after = line.slice(comma + 1).trim();
-      const n = parseNumber(after);
-      if (after && Number.isFinite(n) && n >= 0) {
-        namePart = line.slice(0, comma);
-        qty = n;
-      }
-    }
-    const name = tidyItemName(namePart);
+    const parts = line.split(',');
+    // Up to 3 figures at the end of the line (count, cp, sp)
+    let cut = parts.length;
+    while (cut > 1 && parts.length - cut < 3 && itemLineFigure(parts[cut - 1]) !== undefined) cut--;
+    const name = tidyItemName(parts.slice(0, cut).join(','));
     if (!name) continue;
+    const [qty, buyPrice, sellPrice] = parts.slice(cut).map(itemLineFigure);
     const key = itemNameKey(name);
     if (seen.has(key)) {
       duplicates.push(name);
       continue;
     }
     seen.add(key);
-    items.push(qty === undefined ? { name } : { name, qty });
+    items.push({
+      name,
+      ...(typeof qty === 'number' ? { qty } : {}),
+      ...(typeof buyPrice === 'number' && buyPrice > 0 ? { buyPrice } : {}),
+      ...(typeof sellPrice === 'number' && sellPrice > 0 ? { sellPrice } : {}),
+    });
   }
   return { items, duplicates };
 }
@@ -432,10 +550,19 @@ export function movesWithBalance(moves: StockMove[]): (StockMove & { balance: nu
 
 export interface StockSyncUpdate {
   id: string;
-  data: { stock?: number; avgCost?: number | null };
+  data: { stock?: number; avgCost?: number | null; group?: string; brand?: string };
 }
 
-/** Items whose stored stock / average cost differ from their lines. */
+/** An item still in an old group (or none): its new group, and the Global brand for a hose. */
+export function groupFix(item: Pick<StockItem, 'group' | 'brand' | 'isService'>): { group?: string; brand?: string } {
+  // No group at all is shown as Others: nothing to write
+  if (!(item.group || '').trim()) return {};
+  const group = normalizeGroup(item.group);
+  if (group === item.group) return {};
+  return group === HOSE_GROUP && !item.isService && !(item.brand || '').trim() ? { group, brand: HOSE_BRAND } : { group };
+}
+
+/** Items whose stored stock / average cost differ from their lines, or that are still in an old group. */
 export function planStockSync(items: StockItem[], moves: StockMove[]): StockSyncUpdate[] {
   const byItem = new Map<string, StockMove[]>();
   for (const m of moves) {
@@ -446,9 +573,12 @@ export function planStockSync(items: StockItem[], moves: StockMove[]): StockSync
   }
   const updates: StockSyncUpdate[] = [];
   for (const item of items) {
-    if (item.isService) continue;
+    const data: StockSyncUpdate['data'] = groupFix(item);
+    if (item.isService) {
+      if (Object.keys(data).length) updates.push({ id: item.id, data });
+      continue;
+    }
     const { stock, avgCost } = summarizeMoves(byItem.get(item.id) ?? [], Number(item.buyPrice) || 0);
-    const data: StockSyncUpdate['data'] = {};
     if (Math.abs((Number(item.stock) || 0) - stock) > 0.0005 || typeof item.stock !== 'number') data.stock = stock;
     const storedAvg = typeof item.avgCost === 'number' ? item.avgCost : null;
     if (avgCost === null ? storedAvg !== null : storedAvg === null || Math.abs(storedAvg - avgCost) > 0.005) {
@@ -507,22 +637,21 @@ export function guessKind(name: string): { kind: SuggestionKind; reason?: string
 }
 
 export function guessGroup(name: string, kind: SuggestionKind): string {
-  if (kind === 'service') return SERVICE_GROUP;
+  if (kind === 'service') return OTHERS_GROUP;
   const n = name.toLowerCase();
-  if (/\b(oil|grease)\b/.test(n)) return 'Oil & grease';
-  if (/\b(seals?|o ?rings?|orings?|gaskets?)\b/.test(n)) return 'Seals & O-rings';
-  if (/\bferrules?\b/.test(n)) return 'Ferrules';
-  if (/\b(fittings?|nipples?|elbows?|unions?|connectors?|couplings?|jic|bsp)\b/.test(n)) return 'Fittings';
-  if (HOSE_WORDS.test(n) || MADE_TO_LENGTH.test(n)) return 'Hoses';
-  if (/\b(pumps?|valves?|cylinders?|motors?)\b/.test(n)) return 'Pumps & valves';
+  // Bucket teeth and their adaptors are machine spares, not hose fittings
+  if (/\b(teeth|tooth|bucket)\b/.test(n)) return 'Spares';
+  if (/\b(oil|grease|lubricants?|servo|hydrol|coolant)\b/.test(n)) return 'Lubricants';
+  if (/\b(ferrules?|fittings?|nipples?|elbows?|unions?|connectors?|couplings?|jic|bsp|adapt[eo]rs?|edaptor)\b/.test(n)) return 'Fittings';
+  if (HOSE_WORDS.test(n) || MADE_TO_LENGTH.test(n)) return HOSE_GROUP;
   if (
-    /\b(teeth|tooth|bolts?|nuts?|keys?|switch\w*|shafts?|locks?|koller|collars?|rollers?|washers?|handles?|plates?|bearings?|pins?|bush\w*|edaptor|adapt[eo]r|cutter)\b/.test(
+    /\b(seals?|o ?rings?|orings?|gaskets?|kits?|pumps?|valves?|cylinders?|motors?|teeth|tooth|bolts?|nuts?|keys?|switch\w*|shafts?|locks?|koller|collars?|rollers?|washers?|handles?|plates?|bearings?|pins?|bush\w*|cutter)\b/.test(
       n
     )
   ) {
-    return 'Machine parts';
+    return 'Spares';
   }
-  return 'Others';
+  return OTHERS_GROUP;
 }
 
 /**

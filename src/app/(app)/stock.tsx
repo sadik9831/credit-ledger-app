@@ -17,6 +17,7 @@ import { AuthContext } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
 import {
   STOCK_GROUPS,
+  normalizeGroup,
   STOCK_ITEMS,
   formatQty,
   formatRupees,
@@ -100,13 +101,14 @@ export default function StockScreen() {
 
   const summary = useMemo(() => summarizeStock(items), [items]);
 
-  // Group chips: the standard groups that have items, then any other group names in use
+  // Group chips: the groups that have items (old group names count as their new group)
   const groupCounts = useMemo(() => {
     const counts = new Map<string, number>();
-    items.forEach((i) => counts.set(i.group || 'Others', (counts.get(i.group || 'Others') ?? 0) + 1));
-    const known = STOCK_GROUPS.filter((g) => counts.has(g));
-    const others = [...counts.keys()].filter((g) => !STOCK_GROUPS.includes(g)).sort();
-    return [...known, ...others].map((g) => ({ group: g, count: counts.get(g) ?? 0 }));
+    items.forEach((i) => {
+      const group = normalizeGroup(i.group);
+      counts.set(group, (counts.get(group) ?? 0) + 1);
+    });
+    return STOCK_GROUPS.filter((g) => counts.has(g)).map((g) => ({ group: g, count: counts.get(g) ?? 0 }));
   }, [items]);
 
   const visible = useMemo(
@@ -115,7 +117,7 @@ export default function StockScreen() {
         (i) =>
           matchesStockSearch(i, search) &&
           (groupFilter === ALL ||
-            (groupFilter === ATTENTION ? needsAttention(i) : (i.group || 'Others') === groupFilter))
+            (groupFilter === ATTENTION ? needsAttention(i) : normalizeGroup(i.group) === groupFilter))
       ),
     [items, search, groupFilter]
   );
@@ -236,10 +238,7 @@ export default function StockScreen() {
           count={checkedItems.length}
           onClose={() => setShowMoveGroup(false)}
           onPick={(group) => {
-            setItemsGroup(
-              checkedItems.map((i) => i.id),
-              group
-            );
+            setItemsGroup(checkedItems, group);
             setShowMoveGroup(false);
             endSelect();
           }}
@@ -254,7 +253,7 @@ export default function StockScreen() {
             setShowBulkCount(false);
             endSelect();
             showMessage(
-              'Counts saved',
+              'Stock updated',
               changed
                 ? `${changed} item${changed === 1 ? '' : 's'} updated. Each change is in the item's history as "Stock count".`
                 : 'Every count matches what the app shows: nothing to change.'
@@ -329,7 +328,7 @@ export default function StockScreen() {
 
   const renderItem = ({ item }: { item: StockItem }) => {
     const status = stockStatus(item);
-    const meta = [item.rack && `Rack ${item.rack}`, item.group, item.partNo, item.size].filter(Boolean).join(' · ');
+    const meta = [item.rack && `Rack ${item.rack}`, normalizeGroup(item.group), item.brand, item.partNo, item.size].filter(Boolean).join(' · ');
     const qtyColor =
       status === 'check' || status === 'low' ? colors.danger : status === 'out' ? colors.textSecondary : colors.text;
     const isChecked = selectMode && checkedSet.has(item.id);
@@ -543,7 +542,7 @@ export default function StockScreen() {
           {(
             [
               ['📁 Move to group', () => setShowMoveGroup(true), colors.primary],
-              ['🔢 Type counts', openBulkCount, colors.secondary],
+              ['🔢 Update stock', openBulkCount, colors.secondary],
               ['🗑 Delete', askDeleteChecked, colors.danger],
             ] as [string, () => void, string][]
           ).map(([label, onPress, color]) => (

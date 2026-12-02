@@ -1,6 +1,6 @@
 import { Modal, Pressable, ScrollView, Text, TouchableOpacity, View } from 'react-native';
 import { useTheme } from '../../context/ThemeContext';
-import { SERVICE_GROUP, STOCK_GROUPS } from '../../utils/stock';
+import { HOSE_BRAND, HOSE_GROUP, STOCK_GROUPS } from '../../utils/stock';
 import { stockStyles as s } from './stockStyles';
 
 interface Props {
@@ -21,7 +21,7 @@ export function MoveGroupModal({ count, onClose, onPick }: Props) {
             Move {count} item{count === 1 ? '' : 's'} to
           </Text>
           <Text style={[s.modalSubtitle, { color: colors.textSecondary }]}>
-            Services have a price but no stock. Moving out of Services makes them stock items again.
+            {`Hoses without a brand get the brand ${HOSE_BRAND}.`}
           </Text>
           <ScrollView contentContainerStyle={{ gap: 8 }} showsVerticalScrollIndicator={false}>
             {STOCK_GROUPS.map((g) => (
@@ -39,7 +39,7 @@ export function MoveGroupModal({ count, onClose, onPick }: Props) {
               >
                 <Text style={{ fontSize: 15, fontWeight: '600', color: colors.text }}>
                   {g}
-                  {g === SERVICE_GROUP ? <Text style={{ fontSize: 12, color: colors.textSecondary, fontWeight: '400' }}>  (no stock)</Text> : null}
+                  {g === HOSE_GROUP ? <Text style={{ fontSize: 12, color: colors.textSecondary, fontWeight: '400' }}>{`  (brand ${HOSE_BRAND})`}</Text> : null}
                 </Text>
               </TouchableOpacity>
             ))}

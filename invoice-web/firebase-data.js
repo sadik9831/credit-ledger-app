@@ -186,6 +186,8 @@ function customerFromDoc(snap) {
     lastTransactionAt: toMillis(data.lastTransactionAt),
     // Marked when used on this website (or imported from the old website)
     invoiceCustomer: data.invoiceCustomer === true || data.source === 'invoice-import',
+    // Prices for this customer include GST (else + GST): remembered from their last bill
+    pricesIncludeGst: data.pricesIncludeGst === true,
     // Linked billing name: its bills go into this customer's account (set in the app)
     ledgerCustomerId: typeof data.ledgerCustomerId === 'string' && data.ledgerCustomerId !== snap.id ? data.ledgerCustomerId : '',
   };
@@ -615,6 +617,7 @@ async function saveInvoice(invoice, { editingId = null, paidNow = false, pdf = n
     if (customerIsNew) {
       batch.set(customerRef, {
         ...newCustomerData(userId, invoice.customer.name, customerDetails),
+        ...(typeof invoice.customer.pricesIncludeGst === 'boolean' ? { pricesIncludeGst: invoice.customer.pricesIncludeGst } : {}),
         currentBalance: balanceChange,
         txnCount: countChange,
         lastTransactionAt: txDate,
@@ -626,6 +629,10 @@ async function saveInvoice(invoice, { editingId = null, paidNow = false, pdf = n
       // Fill in address/GSTIN the customer record is missing (never overwrites saved details)
       for (const [key, value] of Object.entries(customerDetails)) {
         if (value && !existingCustomer[key]) update[key] = value;
+      }
+      // Remembered for the next bill: this customer's prices include GST, or GST is added on top
+      if (typeof invoice.customer.pricesIncludeGst === 'boolean' && invoice.customer.pricesIncludeGst !== existingCustomer.pricesIncludeGst) {
+        update.pricesIncludeGst = invoice.customer.pricesIncludeGst;
       }
       // Balance of the account the entries are in (the main account for a linked billing name)
       const balanceUpdate = {

@@ -43,7 +43,7 @@ import {
   parseDateInput,
   formatDateInputAsTyping,
 } from '../../utils/dateFilters';
-import { BillAttachment } from '../../utils/billAttachment';
+import { BillAttachment, pickBillPdfToRead } from '../../utils/billAttachment';
 import { stageTransactionAttachment, deleteAttachment } from '../../utils/attachments';
 import { saveInBackground, balanceEffect, previewPartyBalance } from '../../utils/offlineWrites';
 import { useIsOffline } from '../../utils/network';
@@ -62,8 +62,27 @@ import {
 } from '../../components/BillAttachmentSection';
 import { useStockItems } from '../../hooks/useStockItems';
 import { StockLinesEditor } from '../../components/stock/StockLinesEditor';
-import { lineFigures, parseNumber, round2, type EditableStockLine } from '../../utils/stock';
-import { getStockLinesForRef, removeStockLinesForRef, stageStockLinesForRef } from '../../utils/stockWrites';
+import {
+  itemNameKey,
+  parseNumber,
+  purchaseBillFigures,
+  round2,
+  unitChoices,
+  type EditableStockLine,
+  type StockItem,
+} from '../../utils/stock';
+import {
+  createStockItem,
+  getStockLinesForRef,
+  rememberBillNames,
+  removeStockLinesForRef,
+  stageStockLinesForRef,
+} from '../../utils/stockWrites';
+import { groupPdfLines, parseBillText, unitChoiceForBill, type ParsedBill } from '../../utils/billPdf';
+import type { PdfTextResult } from '../../utils/pdfTextSource';
+import { PdfTextReader } from '../../components/stock/PdfTextReader';
+import { BillPdfModal, type BillPdfResult } from '../../components/stock/BillPdfModal';
+import { showMessage } from '../../utils/dialogs';
 
 interface Vendor {
   id: string;
@@ -86,6 +105,10 @@ interface TransactionLineItem {
   // Stock item this line added to stock (quantity in its unit, price per unit without GST)
   itemId?: string;
   unit?: string;
+  /** As typed on the bill (to edit it the same way): qty and rate in this unit, see unitChoices */
+  typedQty?: string;
+  typedRate?: string;
+  typedUnit?: string;
 }
 
 interface Transaction {
@@ -102,6 +125,8 @@ interface Transaction {
   subtotal?: number;
   tax?: number;
   taxPercent?: number;
+  /** The item rates were typed with GST included */
+  ratesIncludeGst?: boolean;
   discount?: number;
   grandTotal?: number;
   notes?: string;
@@ -173,6 +198,7 @@ export default function VendorsScreen() {
     setTransactionData({ type: 'debit', amount: '', description: '', invoiceNo: '', date: formatDateToDMY() });
     setBillLines([]);
     setBillGst('18');
+    setBillRatesIncludeGst(false);
   };
 
   // ---- Purchase bills with items (for vendors switched to "Enter items from this bill") ----
@@ -180,12 +206,15 @@ export default function VendorsScreen() {
   const stockById = new Map(stockItems.map((i) => [i.id, i]));
   const [billLines, setBillLines] = useState<EditableStockLine[]>([]);
   const [billGst, setBillGst] = useState('18');
+  // Only the price with GST is known: the rates are typed with GST and the GST is taken out
+  const [billRatesIncludeGst, setBillRatesIncludeGst] = useState(false);
   const liveSelectedVendor = vendors.find((v) => v.id === selectedVendor?.id);
   const vendorItemBills = !!liveSelectedVendor?.itemBills;
-  const billSubtotal = round2(billLines.reduce((sum, l) => sum + lineFigures(l, stockById.get(l.itemId)).total, 0));
   const billGstRate = Math.max(0, parseNumber(billGst) || 0);
-  const billTax = round2((billSubtotal * billGstRate) / 100);
-  const billTotal = round2(billSubtotal + billTax);
+  const billFigures = purchaseBillFigures(billLines, stockById, billGstRate, billRatesIncludeGst);
+  const billSubtotal = billFigures.subtotal;
+  const billTax = billFigures.tax;
+  const billTotal = billFigures.total;
   const usingBillItems = transactionData.type === 'debit' && vendorItemBills && billLines.length > 0;
 
   const setVendorItemBills = (on: boolean) => {
@@ -203,6 +232,87 @@ export default function VendorsScreen() {
           console.warn('Stock not taken back for', t.id, error)
         )
       );
+  };
+
+  // ---- "Fill from the bill PDF": a PDF from the vendor's billing software is read on the phone ----
+  const [pdfToRead, setPdfToRead] = useState<string | null>(null);
+  const [parsedBill, setParsedBill] = useState<ParsedBill | null>(null);
+
+  const readBillPdf = async () => {
+    const picked = await pickBillPdfToRead();
+    if (!picked) return;
+    if (picked.attachment) setAttachedBill(picked.attachment);
+    setPdfToRead(picked.base64);
+  };
+
+  const onPdfText = ({ pages, error }: PdfTextResult) => {
+    setPdfToRead(null);
+    if (error || !pages) {
+      showMessage(
+        'Bill not read',
+        error === 'NO_PDFJS' || error === 'TIMEOUT'
+          ? 'Reading a PDF needs the internet. Check the connection and try again.'
+          : 'This PDF could not be opened. Type the bill details instead.'
+      );
+      return;
+    }
+    const bill = parseBillText(groupPdfLines(pages));
+    if (!bill.hasText) {
+      showMessage(
+        'No text in this PDF',
+        'This PDF is a scan or a photo, so it cannot be read. It is attached to the entry: type the bill details.'
+      );
+      return;
+    }
+    setParsedBill(bill);
+  };
+
+  /** Fills the purchase entry with what was read (and checked) from the bill PDF. */
+  const applyBillPdf = (result: BillPdfResult) => {
+    setParsedBill(null);
+    setTransactionData((prev) => ({
+      ...prev,
+      type: 'debit',
+      invoiceNo: result.billNo || prev.invoiceNo,
+      date: result.date ? formatDateToDMY(result.date) : prev.date,
+      amount: result.total ? String(result.total) : prev.amount,
+    }));
+    if (!result.addItems || !user) return;
+    if (!vendorItemBills) setVendorItemBills(true);
+    const remember: { itemId: string; billName: string }[] = [];
+    const lines: EditableStockLine[] = result.lines.map((line, index) => {
+      let item: StockItem | undefined = line.itemId ? stockById.get(line.itemId) : undefined;
+      if (line.action === 'new' && line.newItem) {
+        // New stock item: its buying price per its own unit (a hose bought in metres, sold in feet)
+        const unitChoice = unitChoiceForBill(line.billUnit, line.newItem);
+        const factor = unitChoices(line.newItem).find((c) => c.id === unitChoice)?.factor ?? 1;
+        const fields = {
+          ...line.newItem,
+          isService: false,
+          priceIncludesGst: false,
+          buyPrice: round2(line.rate / factor),
+          billNames: [line.billName],
+          source: 'bill-pdf',
+        };
+        const id = createStockItem(user.uid, fields, null);
+        item = { id, ...fields };
+      } else if (item && itemNameKey(item.name) !== itemNameKey(line.billName)) {
+        if (!(item.billNames || []).some((n) => itemNameKey(n) === itemNameKey(line.billName))) {
+          remember.push({ itemId: item.id, billName: line.billName });
+        }
+      }
+      return {
+        key: `pdf${Date.now()}-${index}`,
+        itemId: item?.id ?? '',
+        qty: String(line.qty),
+        rate: String(round2(line.rate)),
+        unitChoice: item ? unitChoiceForBill(line.billUnit, item) : '',
+      };
+    });
+    rememberBillNames(remember);
+    setBillLines(lines.filter((l) => l.itemId));
+    setBillGst(String(result.gstRate));
+    setBillRatesIncludeGst(false);
   };
 
   // Fetch vendors
@@ -344,10 +454,7 @@ export default function VendorsScreen() {
       return;
     }
     if (usingBillItems) {
-      const missing = billLines.find((l) => {
-        const f = lineFigures(l, stockById.get(l.itemId));
-        return !stockById.get(l.itemId) || !(f.qty > 0);
-      });
+      const missing = billFigures.lines.find((f) => !stockById.get(f.line.itemId) || !(f.qty > 0))?.line;
       if (missing) {
         Alert.alert('Check the items', `Type the quantity for ${stockById.get(missing.itemId)?.name ?? 'every item'}, or remove it.`);
         return;
@@ -439,28 +546,32 @@ export default function VendorsScreen() {
       // Items from the bill: listed on the transaction, and added to stock in the same batch
       const hadStockItems = (original?.items || []).some((line) => line.itemId);
       if (usingBillItems) {
-        payload.items = billLines.map((l) => {
-          const item = stockById.get(l.itemId);
-          const f = lineFigures(l, item);
+        payload.items = billFigures.lines.map((f) => {
+          const item = stockById.get(f.line.itemId);
           return {
-            itemId: l.itemId,
+            itemId: f.line.itemId,
             name: item?.name ?? '',
             quantity: f.qty,
             unit: item?.unit ?? 'pcs',
-            price: round2(f.rate),
+            price: Math.round(f.rate * 100) / 100,
             total: f.total,
+            typedQty: f.line.qty.trim(),
+            typedRate: f.line.rate.trim(),
+            typedUnit: f.line.unitChoice || '',
           };
         });
         payload.subtotal = billSubtotal;
         payload.tax = billTax;
         payload.taxPercent = billGstRate;
         payload.grandTotal = billTotal;
+        payload.ratesIncludeGst = billRatesIncludeGst;
       } else if (hadStockItems) {
         payload.items = deleteField();
         payload.subtotal = deleteField();
         payload.tax = deleteField();
         payload.taxPercent = deleteField();
         payload.grandTotal = deleteField();
+        payload.ratesIncludeGst = deleteField();
       }
       if (usingBillItems || hadStockItems) {
         const oldMoves = editingTransactionId && user ? await getStockLinesForRef(user.uid, editingTransactionId) : [];
@@ -474,12 +585,7 @@ export default function VendorsScreen() {
             type: 'purchase',
             date: txDate,
           },
-          usingBillItems
-            ? billLines.map((l) => {
-                const f = lineFigures(l, stockById.get(l.itemId));
-                return { itemId: l.itemId, qty: f.qty, unitCost: f.rate };
-              })
-            : [],
+          usingBillItems ? billFigures.lines.map((f) => ({ itemId: f.line.itemId, qty: f.qty, unitCost: f.rate })) : [],
           oldMoves,
           stockById
         );
@@ -657,14 +763,25 @@ export default function VendorsScreen() {
     setBillLines(
       (transaction.items || [])
         .filter((line) => line.itemId)
-        .map((line, index) => ({
-          key: `e${index}-${line.itemId}`,
-          itemId: line.itemId as string,
-          qty: String(line.quantity ?? ''),
-          rate: String(line.price ?? ''),
-        }))
+        .map((line, index) =>
+          line.typedQty !== undefined
+            ? {
+                key: `e${index}-${line.itemId}`,
+                itemId: line.itemId as string,
+                qty: String(line.typedQty),
+                rate: String(line.typedRate ?? ''),
+                unitChoice: line.typedUnit || '',
+              }
+            : {
+                key: `e${index}-${line.itemId}`,
+                itemId: line.itemId as string,
+                qty: String(line.quantity ?? ''),
+                rate: String(line.price ?? ''),
+              }
+        )
     );
     setBillGst(String(transaction.taxPercent ?? 18));
+    setBillRatesIncludeGst(!!transaction.ratesIncludeGst);
     setAttachedBill(
       transaction.billAttachment ||
         (transaction.invoicePhoto
@@ -1541,6 +1658,36 @@ export default function VendorsScreen() {
                   </TouchableOpacity>
                 </View>
 
+                {/* Fill the purchase from the vendor's bill PDF (made by their billing software) */}
+                {transactionData.type === 'debit' && (
+                  <TouchableOpacity
+                    style={[
+                      styles.input,
+                      { borderStyle: 'dashed', borderColor: colors.primary, backgroundColor: colors.primarySoft, opacity: pdfToRead ? 0.6 : 1 },
+                    ]}
+                    onPress={readBillPdf}
+                    disabled={!!pdfToRead}
+                  >
+                    <Text style={{ fontSize: 14, fontWeight: '700', color: colors.primary }}>
+                      {pdfToRead ? '⏳ Reading the bill…' : '📄 Fill from the bill PDF'}
+                    </Text>
+                    <Text style={{ fontSize: 11, color: colors.textSecondary, marginTop: 2 }}>
+                      {"A PDF from the vendor's billing software: bill no, date, items and GST are filled in."}
+                    </Text>
+                  </TouchableOpacity>
+                )}
+                {pdfToRead ? <PdfTextReader base64={pdfToRead} onDone={onPdfText} /> : null}
+                {parsedBill && selectedVendor ? (
+                  <BillPdfModal
+                    bill={parsedBill}
+                    stockItems={stockItems}
+                    vendorName={selectedVendor.name}
+                    vendorItemBills={vendorItemBills}
+                    onClose={() => setParsedBill(null)}
+                    onApply={applyBillPdf}
+                  />
+                ) : null}
+
                 {/* Purchase bill: its items go into stock (switched on per vendor) */}
                 {transactionData.type === 'debit' && (
                   <View style={[styles.itemBillBox, { borderColor: colors.border, backgroundColor: colors.surfaceSecondary }]}>
@@ -1562,7 +1709,38 @@ export default function VendorsScreen() {
                     </View>
                     {vendorItemBills && (
                       <View style={{ marginTop: 10 }}>
-                        <StockLinesEditor items={stockItems} lines={billLines} onChange={setBillLines} mode="purchase" />
+                        <View style={{ flexDirection: 'row', gap: 6, marginBottom: 10, alignItems: 'center' }}>
+                          <Text style={{ fontSize: 12.5, color: colors.textSecondary }}>Rates on this bill:</Text>
+                          {[false, true].map((withGst) => {
+                            const active = billRatesIncludeGst === withGst;
+                            return (
+                              <TouchableOpacity
+                                key={String(withGst)}
+                                onPress={() => setBillRatesIncludeGst(withGst)}
+                                style={{
+                                  paddingHorizontal: 10,
+                                  paddingVertical: 5,
+                                  borderRadius: 14,
+                                  borderWidth: 1,
+                                  backgroundColor: active ? colors.primary : colors.surface,
+                                  borderColor: active ? colors.primary : colors.border,
+                                }}
+                              >
+                                <Text style={{ fontSize: 12, fontWeight: '600', color: active ? '#fff' : colors.text }}>
+                                  {withGst ? 'With GST' : 'Before GST'}
+                                </Text>
+                              </TouchableOpacity>
+                            );
+                          })}
+                        </View>
+                        <StockLinesEditor
+                          items={stockItems}
+                          lines={billLines}
+                          onChange={setBillLines}
+                          mode="purchase"
+                          ratesIncludeGst={billRatesIncludeGst}
+                          gstRate={billGstRate}
+                        />
                         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                           <Text style={{ fontSize: 12.5, color: colors.textSecondary }}>GST %</Text>
                           <TextInput
@@ -1577,6 +1755,7 @@ export default function VendorsScreen() {
                           {billLines.length > 0 ? (
                             <Text style={{ flex: 1, textAlign: 'right', fontSize: 12.5, color: colors.text }}>
                               ₹{billSubtotal.toLocaleString('en-IN')} + GST ₹{billTax.toLocaleString('en-IN')}
+                              {billRatesIncludeGst ? '\n(GST taken out of the rates)' : ''}
                             </Text>
                           ) : null}
                         </View>

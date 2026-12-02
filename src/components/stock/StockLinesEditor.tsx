@@ -2,12 +2,16 @@ import { useState } from 'react';
 import { Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { useTheme } from '../../context/ThemeContext';
 import {
+  defaultBuyChoice,
   formatQty,
   formatRupees,
   lineFigures,
+  parseNumber,
+  round2,
   sellPriceFor,
   suggestStockItems,
-  unitShort,
+  unitChoiceLabel,
+  unitChoices,
   type EditableStockLine,
   type StockItem,
 } from '../../utils/stock';
@@ -20,12 +24,15 @@ interface Props {
   onChange: (lines: EditableStockLine[]) => void;
   /** purchase: buying price, stock goes up · sale: selling price (with GST), stock goes down */
   mode: 'purchase' | 'sale';
+  /** Purchase: the rates are typed with GST included, at this GST % */
+  ratesIncludeGst?: boolean;
+  gstRate?: number;
 }
 
 let lineCounter = 0;
 
 /** Item lines picked from stock: quantity (in the item's unit or its buying unit) and price. */
-export function StockLinesEditor({ items, lines, onChange, mode }: Props) {
+export function StockLinesEditor({ items, lines, onChange, mode, ratesIncludeGst = false, gstRate = 18 }: Props) {
   const { colors } = useTheme();
   const [search, setSearch] = useState('');
   const byId = new Map(items.map((i) => [i.id, i]));
@@ -35,10 +42,26 @@ export function StockLinesEditor({ items, lines, onChange, mode }: Props) {
     onChange(lines.map((l) => (l.key === key ? { ...l, ...patch } : l)));
 
   const add = (item: StockItem) => {
-    const price = mode === 'purchase' ? Number(item.buyPrice) || 0 : sellPriceFor(item, true);
+    // A purchase starts in the unit it is usually bought in (hoses: metres), at the last buying price
+    const unitChoice = mode === 'purchase' ? defaultBuyChoice(item) : '';
+    const factor = unitChoices(item).find((c) => c.id === unitChoice)?.factor ?? 1;
+    const gstFactor = mode === 'purchase' && ratesIncludeGst ? 1 + gstRate / 100 : 1;
+    const price = mode === 'purchase' ? round2((Number(item.buyPrice) || 0) * factor * gstFactor) : sellPriceFor(item, true);
     lineCounter += 1;
-    onChange([...lines, { key: `l${Date.now()}-${lineCounter}`, itemId: item.id, qty: '1', rate: price ? String(price) : '' }]);
+    onChange([
+      ...lines,
+      { key: `l${Date.now()}-${lineCounter}`, itemId: item.id, qty: '1', rate: price ? String(price) : '', unitChoice },
+    ]);
     setSearch('');
+  };
+
+  /** Another unit for a line: the price follows (₹36.58 per ft → ₹120 per m). */
+  const changeUnit = (line: EditableStockLine, item: StockItem | undefined, unitChoice: string) => {
+    const choices = unitChoices(item);
+    const from = choices.find((c) => c.id === (line.unitChoice || ''))?.factor ?? 1;
+    const to = choices.find((c) => c.id === unitChoice)?.factor ?? 1;
+    const rate = parseNumber(line.rate);
+    update(line.key, { unitChoice, ...(rate > 0 ? { rate: String(round2((rate * to) / from)) } : {}) });
   };
 
   const inputStyle = {
@@ -56,10 +79,9 @@ export function StockLinesEditor({ items, lines, onChange, mode }: Props) {
     <View>
       {lines.map((line) => {
         const item = byId.get(line.itemId);
-        const unit = unitShort(item?.unit);
-        const buyUnit = (item?.buyUnit || '').trim();
-        const canUseBuyUnit = mode === 'purchase' && !!buyUnit && Number(item?.buyUnitQty) > 0;
-        const shownUnit = line.inBuyUnit && canUseBuyUnit ? buyUnit : unit;
+        const choices = mode === 'purchase' ? unitChoices(item) : [];
+        const choice = choices.find((c) => c.id === (line.unitChoice || '')) ?? unitChoices(item)[0];
+        const shownUnit = choice.label;
         const figures = lineFigures(line, item);
         const left = Number(item?.stock) || 0;
         const short = mode === 'sale' && item && !item.isService && figures.qty > left;
@@ -85,14 +107,14 @@ export function StockLinesEditor({ items, lines, onChange, mode }: Props) {
               </TouchableOpacity>
             </View>
 
-            {canUseBuyUnit && (
-              <View style={{ flexDirection: 'row', gap: 6, marginTop: 8 }}>
-                {[false, true].map((inBuyUnit) => {
-                  const active = !!line.inBuyUnit === inBuyUnit;
+            {choices.length > 1 && (
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
+                {choices.map((c) => {
+                  const active = c.id === choice.id;
                   return (
                     <TouchableOpacity
-                      key={String(inBuyUnit)}
-                      onPress={() => update(line.key, { inBuyUnit })}
+                      key={c.id || 'own'}
+                      onPress={() => changeUnit(line, item, c.id)}
                       style={{
                         paddingHorizontal: 10,
                         paddingVertical: 5,
@@ -103,7 +125,7 @@ export function StockLinesEditor({ items, lines, onChange, mode }: Props) {
                       }}
                     >
                       <Text style={{ fontSize: 12, fontWeight: '600', color: active ? '#fff' : colors.text }}>
-                        {inBuyUnit ? `${buyUnit} (${formatQty(item?.buyUnitQty, item?.unit)})` : unit}
+                        {unitChoiceLabel(c, item)}
                       </Text>
                     </TouchableOpacity>
                   );
@@ -126,7 +148,7 @@ export function StockLinesEditor({ items, lines, onChange, mode }: Props) {
               <View style={{ flex: 1.3 }}>
                 <Text style={{ fontSize: 11, color: colors.textSecondary, marginBottom: 3 }}>
                   {mode === 'purchase' ? 'Buying' : 'Price'} ₹ per {shownUnit}
-                  {mode === 'purchase' ? ' (no GST)' : ''}
+                  {mode === 'purchase' ? (ratesIncludeGst ? ' (with GST)' : ' (no GST)') : ''}
                 </Text>
                 <TextInput
                   style={inputStyle}
@@ -139,7 +161,7 @@ export function StockLinesEditor({ items, lines, onChange, mode }: Props) {
               </View>
               <View style={{ flex: 1, alignItems: 'flex-end', paddingBottom: 9 }}>
                 <Text style={{ fontSize: 14, fontWeight: '800', color: colors.text }}>{formatRupees(figures.total)}</Text>
-                {line.inBuyUnit && canUseBuyUnit && figures.qty ? (
+                {choice.factor !== 1 && figures.qty ? (
                   <Text style={{ fontSize: 10.5, color: colors.textSecondary }}>= {formatQty(figures.qty, item?.unit)}</Text>
                 ) : null}
               </View>
