@@ -1,6 +1,8 @@
 import { useContext, useEffect, useMemo, useState } from 'react';
 import {
   FlatList,
+  Modal,
+  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -29,9 +31,16 @@ import {
 import {
   createStockItem,
   createStockItems,
+  createStockItemsWithCounts,
   deleteStockItem,
+  deleteStockItems,
+  saveStockCounts,
+  setItemsGroup,
   updateStockItem,
 } from '../../utils/stockWrites';
+import { AddManyItemsModal } from '../../components/stock/AddManyItemsModal';
+import { BulkCountModal } from '../../components/stock/BulkCountModal';
+import { MoveGroupModal } from '../../components/stock/MoveGroupModal';
 import { ItemDetailsView } from '../../components/stock/ItemDetailsView';
 import { ItemFormModal } from '../../components/stock/ItemFormModal';
 import { StartFromInvoicesModal } from '../../components/stock/StartFromInvoicesModal';
@@ -58,6 +67,14 @@ export default function StockScreen() {
   // Add / edit window: item null = new item; moves = the item's lines (deleted with it)
   const [form, setForm] = useState<{ item: StockItem | null; moves: StockMove[] } | null>(null);
   const [showImport, setShowImport] = useState(false);
+  const [showAddChooser, setShowAddChooser] = useState(false);
+  const [showAddMany, setShowAddMany] = useState(false);
+
+  // Select mode: tick many items, then move them to a group, type their counts, or delete them
+  const [selectMode, setSelectMode] = useState(false);
+  const [checked, setChecked] = useState<string[]>([]);
+  const [showMoveGroup, setShowMoveGroup] = useState(false);
+  const [showBulkCount, setShowBulkCount] = useState(false);
 
   const [handledRequest, setHandledRequest] = useState(listRequest);
   if (listRequest !== handledRequest) {
@@ -65,6 +82,8 @@ export default function StockScreen() {
     setSelectedId(null);
     setSearch('');
     setGroupFilter(requestedFilter);
+    setSelectMode(false);
+    setChecked([]);
   }
 
   useEffect(() => {
@@ -101,6 +120,54 @@ export default function StockScreen() {
 
   const selectedItem = selectedId ? items.find((i) => i.id === selectedId) : undefined;
 
+  // Ticked items that still exist (one may have been deleted on another phone)
+  const checkedSet = new Set(checked);
+  const checkedItems = items.filter((i) => checkedSet.has(i.id));
+  const allVisibleChecked = visible.length > 0 && visible.every((i) => checkedSet.has(i.id));
+  const toggleChecked = (id: string) =>
+    setChecked((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  const startSelect = (id?: string) => {
+    setSelectMode(true);
+    setChecked(id ? [id] : []);
+  };
+  const endSelect = () => {
+    setSelectMode(false);
+    setChecked([]);
+  };
+  const toggleAllVisible = () => {
+    const visibleIds = visible.map((i) => i.id);
+    setChecked((prev) =>
+      allVisibleChecked ? prev.filter((id) => !visibleIds.includes(id)) : [...new Set([...prev, ...visibleIds])]
+    );
+  };
+
+  const askDeleteChecked = () => {
+    if (!user || !checkedItems.length) return;
+    const n = checkedItems.length;
+    const names = checkedItems.slice(0, 5).map((i) => `• ${i.name}`).join('\n') + (n > 5 ? `\n… and ${n - 5} more` : '');
+    confirmAction(
+      `Delete ${n} item${n === 1 ? '' : 's'}?`,
+      `${names}\n\nTheir stock lines are deleted too. This cannot be undone.`,
+      'Delete',
+      () => {
+        const ids = checkedItems.map((i) => i.id);
+        endSelect();
+        deleteStockItems(user.uid, ids).catch((error) =>
+          showMessage('Not deleted', `The items could not be deleted. Check the internet and try again.\n\n${error?.message ?? error}`)
+        );
+      },
+      true
+    );
+  };
+
+  const openBulkCount = () => {
+    if (!checkedItems.some((i) => !i.isService)) {
+      showMessage('Only services ticked', 'Services have no stock to count. Tick stock items.');
+      return;
+    }
+    setShowBulkCount(true);
+  };
+
   const askDeleteItem = (item: StockItem, moves: StockMove[]) => {
     confirmAction(
       'Delete item?',
@@ -117,6 +184,81 @@ export default function StockScreen() {
 
   const windows = (
     <>
+      {showAddChooser && (
+        <Modal visible transparent animationType="fade" onRequestClose={() => setShowAddChooser(false)}>
+          <View style={[styles.chooserOverlay, { backgroundColor: colors.modalOverlay }]}>
+            <Pressable style={StyleSheet.absoluteFill} onPress={() => setShowAddChooser(false)} accessibilityLabel="Close" />
+            <View style={[styles.chooser, { backgroundColor: colors.surface }]}>
+              <Text style={[styles.chooserTitle, { color: colors.text }]}>Add to stock</Text>
+              {(
+                [
+                  ['➕ One item', 'All details: unit, prices, rack, today\'s count', () => setForm({ item: null, moves: [] })],
+                  ['📝 Many items at once', 'Type one name per line (with a count if you like)', () => setShowAddMany(true)],
+                  ['📄 From my old invoices', 'Item names from your old bills', () => setShowImport(true)],
+                ] as [string, string, () => void][]
+              ).map(([label, sub, open]) => (
+                <TouchableOpacity
+                  key={label}
+                  style={[styles.chooserRow, { borderColor: colors.border, backgroundColor: colors.card }]}
+                  onPress={() => {
+                    setShowAddChooser(false);
+                    open();
+                  }}
+                >
+                  <Text style={[styles.chooserLabel, { color: colors.text }]}>{label}</Text>
+                  <Text style={[styles.chooserSub, { color: colors.textSecondary }]}>{sub}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          </View>
+        </Modal>
+      )}
+      {showAddMany && user && (
+        <AddManyItemsModal
+          existingNames={items.map((i) => i.name)}
+          onClose={() => setShowAddMany(false)}
+          onAdd={(list) => {
+            createStockItemsWithCounts(user.uid, list, new Date());
+            setShowAddMany(false);
+            const counted = list.filter((l) => (l.openingQty ?? 0) > 0).length;
+            showMessage(
+              'Added',
+              `${list.length} item${list.length === 1 ? '' : 's'} added${counted ? `, ${counted} with today's count` : ''}.`
+            );
+          }}
+        />
+      )}
+      {showMoveGroup && (
+        <MoveGroupModal
+          count={checkedItems.length}
+          onClose={() => setShowMoveGroup(false)}
+          onPick={(group) => {
+            setItemsGroup(
+              checkedItems.map((i) => i.id),
+              group
+            );
+            setShowMoveGroup(false);
+            endSelect();
+          }}
+        />
+      )}
+      {showBulkCount && user && (
+        <BulkCountModal
+          items={checkedItems.filter((i) => !i.isService)}
+          onClose={() => setShowBulkCount(false)}
+          onSave={(counts, date) => {
+            const changed = saveStockCounts(user.uid, counts, date);
+            setShowBulkCount(false);
+            endSelect();
+            showMessage(
+              'Counts saved',
+              changed
+                ? `${changed} item${changed === 1 ? '' : 's'} updated. Each change is in the item's history as "Stock count".`
+                : 'Every count matches what the app shows: nothing to change.'
+            );
+          }}
+        />
+      )}
       {form && user && (
         <ItemFormModal
           visible
@@ -187,12 +329,31 @@ export default function StockScreen() {
     const meta = [item.rack && `Rack ${item.rack}`, item.group, item.partNo, item.size].filter(Boolean).join(' · ');
     const qtyColor =
       status === 'check' || status === 'low' ? colors.danger : status === 'out' ? colors.textSecondary : colors.text;
+    const isChecked = selectMode && checkedSet.has(item.id);
     return (
       <TouchableOpacity
-        style={[styles.row, { backgroundColor: colors.card, borderColor: colors.border }]}
-        onPress={() => setSelectedId(item.id)}
+        style={[
+          styles.row,
+          { backgroundColor: isChecked ? colors.primarySoft : colors.card, borderColor: isChecked ? colors.primary : colors.border },
+        ]}
+        onPress={() => (selectMode ? toggleChecked(item.id) : setSelectedId(item.id))}
+        onLongPress={() => (selectMode ? toggleChecked(item.id) : startSelect(item.id))}
         activeOpacity={0.7}
+        accessibilityRole={selectMode ? 'checkbox' : 'button'}
+        accessibilityState={selectMode ? { checked: isChecked } : undefined}
       >
+        {selectMode && (
+          <View
+            style={[
+              styles.tick,
+              isChecked
+                ? { backgroundColor: colors.primary, borderColor: colors.primary }
+                : { backgroundColor: colors.surface, borderColor: colors.textSecondary },
+            ]}
+          >
+            {isChecked ? <Text style={styles.tickMark}>✓</Text> : null}
+          </View>
+        )}
         <View style={{ flex: 1 }}>
           <Text style={[styles.name, { color: colors.text }]} numberOfLines={2}>
             {item.name}
@@ -225,20 +386,50 @@ export default function StockScreen() {
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
       <View style={styles.top}>
-        <View style={styles.titleRow}>
-          <View style={{ flex: 1 }}>
-            <Text style={[styles.title, { color: colors.text }]}>Stock List</Text>
-            <Text style={{ fontSize: 12, color: colors.textSecondary }}>
-              {summary.itemCount} items{summary.serviceCount ? ` · ${summary.serviceCount} services` : ''}
+        {selectMode ? (
+          <View style={styles.titleRow}>
+            <TouchableOpacity
+              style={[styles.outlineButton, { borderColor: colors.border, backgroundColor: colors.card }]}
+              onPress={endSelect}
+            >
+              <Text style={[styles.outlineButtonText, { color: colors.text }]}>✕ Done</Text>
+            </TouchableOpacity>
+            <Text style={[styles.title, { color: colors.text, flex: 1, textAlign: 'center' }]}>
+              {checkedItems.length} selected
             </Text>
+            <TouchableOpacity
+              style={[styles.outlineButton, { borderColor: colors.primary, backgroundColor: colors.card }]}
+              onPress={toggleAllVisible}
+            >
+              <Text style={[styles.outlineButtonText, { color: colors.primary }]}>
+                {allVisibleChecked ? 'Untick all' : `Tick all ${visible.length}`}
+              </Text>
+            </TouchableOpacity>
           </View>
-          <TouchableOpacity
-            style={[styles.addButton, { backgroundColor: colors.accent }]}
-            onPress={() => setForm({ item: null, moves: [] })}
-          >
-            <Text style={styles.addButtonText}>+ Add Item</Text>
-          </TouchableOpacity>
-        </View>
+        ) : (
+          <View style={styles.titleRow}>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.title, { color: colors.text }]}>Stock List</Text>
+              <Text style={{ fontSize: 12, color: colors.textSecondary }}>
+                {summary.itemCount} items{summary.serviceCount ? ` · ${summary.serviceCount} services` : ''}
+              </Text>
+            </View>
+            {items.length > 0 && (
+              <TouchableOpacity
+                style={[styles.outlineButton, { borderColor: colors.border, backgroundColor: colors.card }]}
+                onPress={() => startSelect()}
+              >
+                <Text style={[styles.outlineButtonText, { color: colors.primary }]}>☑ Select</Text>
+              </TouchableOpacity>
+            )}
+            <TouchableOpacity
+              style={[styles.addButton, { backgroundColor: colors.accent }]}
+              onPress={() => setShowAddChooser(true)}
+            >
+              <Text style={styles.addButtonText}>+ Add</Text>
+            </TouchableOpacity>
+          </View>
+        )}
 
         {!emptyList && (
           <>
@@ -300,13 +491,21 @@ export default function StockScreen() {
             >
               <Text style={[styles.bigButtonText, { color: colors.primary }]}>+ Add an item</Text>
             </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.bigButton, { backgroundColor: colors.card, borderWidth: 1, borderColor: colors.border }]}
+              onPress={() => setShowAddMany(true)}
+            >
+              <Text style={[styles.bigButtonText, { color: colors.primary }]}>📝 Add many items at once</Text>
+            </TouchableOpacity>
           </View>
         </ScrollView>
       ) : (
         <FlatList
+          style={{ flex: 1 }}
           data={visible}
           keyExtractor={(i) => i.id}
           renderItem={renderItem}
+          extraData={checked}
           contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 24 }}
           keyboardShouldPersistTaps="handled"
           ListEmptyComponent={
@@ -317,13 +516,35 @@ export default function StockScreen() {
             ) : undefined
           }
           ListFooterComponent={
-            loaded ? (
+            loaded && !selectMode ? (
               <TouchableOpacity onPress={() => setShowImport(true)} style={styles.footerLink}>
                 <Text style={{ color: colors.primary, fontWeight: '600' }}>📄 Add more from old invoices</Text>
               </TouchableOpacity>
             ) : undefined
           }
         />
+      )}
+
+      {/* Select mode: what to do with the ticked items */}
+      {selectMode && (
+        <View style={[styles.actionBar, { backgroundColor: colors.surface, borderTopColor: colors.border }]}>
+          {(
+            [
+              ['📁 Move to group', () => setShowMoveGroup(true), colors.primary],
+              ['🔢 Type counts', openBulkCount, colors.secondary],
+              ['🗑 Delete', askDeleteChecked, colors.danger],
+            ] as [string, () => void, string][]
+          ).map(([label, onPress, color]) => (
+            <TouchableOpacity
+              key={label}
+              style={[styles.actionBtn, { backgroundColor: color, opacity: checkedItems.length ? 1 : 0.4 }]}
+              onPress={onPress}
+              disabled={!checkedItems.length}
+            >
+              <Text style={styles.actionBtnText}>{label}</Text>
+            </TouchableOpacity>
+          ))}
+        </View>
       )}
 
       {windows}
@@ -368,4 +589,17 @@ const styles = StyleSheet.create({
   emptyText: { fontSize: 13.5, textAlign: 'center', lineHeight: 19, marginBottom: 8 },
   bigButton: { alignSelf: 'stretch', paddingVertical: 13, borderRadius: 10, alignItems: 'center' },
   bigButtonText: { color: '#fff', fontWeight: '700', fontSize: 14.5 },
+  outlineButton: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, borderWidth: 1 },
+  outlineButtonText: { fontWeight: '700', fontSize: 13 },
+  tick: { width: 24, height: 24, borderRadius: 6, borderWidth: 2, alignItems: 'center', justifyContent: 'center' },
+  tickMark: { color: '#fff', fontWeight: '900', fontSize: 15, lineHeight: 18 },
+  actionBar: { flexDirection: 'row', gap: 8, paddingHorizontal: 12, paddingTop: 10, paddingBottom: 14, borderTopWidth: 1 },
+  actionBtn: { flex: 1, paddingVertical: 12, borderRadius: 10, alignItems: 'center' },
+  actionBtnText: { color: '#fff', fontWeight: '700', fontSize: 12.5 },
+  chooserOverlay: { flex: 1, justifyContent: 'center', padding: 24 },
+  chooser: { borderRadius: 16, padding: 18, gap: 10 },
+  chooserTitle: { fontSize: 18, fontWeight: 'bold', marginBottom: 2 },
+  chooserRow: { borderWidth: 1, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 12 },
+  chooserLabel: { fontSize: 15, fontWeight: '700' },
+  chooserSub: { fontSize: 12, marginTop: 2 },
 });

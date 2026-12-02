@@ -235,6 +235,42 @@ export function tidyItemName(name: string): string {
     .trim();
 }
 
+/**
+ * "Add many items": one item per line, optionally with today's count after the last comma
+ * ("Hose 1/2" R2, 50"). Names already in the list, or typed twice, are left out.
+ */
+export function parseItemLines(
+  text: string,
+  existingNames: string[]
+): { items: { name: string; qty?: number }[]; duplicates: string[] } {
+  const seen = new Set(existingNames.map(itemNameKey));
+  const items: { name: string; qty?: number }[] = [];
+  const duplicates: string[] = [];
+  for (const line of (text || '').split(/\r?\n/)) {
+    let namePart = line;
+    let qty: number | undefined;
+    const comma = line.lastIndexOf(',');
+    if (comma > 0) {
+      const after = line.slice(comma + 1).trim();
+      const n = parseNumber(after);
+      if (after && Number.isFinite(n) && n >= 0) {
+        namePart = line.slice(0, comma);
+        qty = n;
+      }
+    }
+    const name = tidyItemName(namePart);
+    if (!name) continue;
+    const key = itemNameKey(name);
+    if (seen.has(key)) {
+      duplicates.push(name);
+      continue;
+    }
+    seen.add(key);
+    items.push(qty === undefined ? { name } : { name, qty });
+  }
+  return { items, duplicates };
+}
+
 // ---------------------------------------------------------------------------------------------
 // Stock sync: stored stock / average cost = what the stock lines add up to
 // ---------------------------------------------------------------------------------------------
