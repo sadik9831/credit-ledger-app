@@ -726,6 +726,7 @@ function fillCustomerData(customerId) {
   document.getElementById('customer-address2').value = customer.address2 || '';
   document.getElementById('customer-address3').value = customer.address3 || '';
   document.getElementById('customer-gstin').value = customer.gstin || '';
+  showCustomerLinkNote(customer);
   recalculate();
   updateTaxColumns();
 }
@@ -736,8 +737,23 @@ function clearCustomerFields() {
   document.getElementById('customer-address2').value = '';
   document.getElementById('customer-address3').value = '';
   document.getElementById('customer-gstin').value = '';
+  showCustomerLinkNote(null);
   recalculate();
   updateTaxColumns();
+}
+
+/** A linked billing name (set in the app): say whose account the bill goes to. */
+function showCustomerLinkNote(customer) {
+  const note = document.getElementById('customer-link-note');
+  if (!note) return;
+  const account = customer && customer.ledgerCustomerId ? allCustomers.find((c) => c.id === customer.ledgerCustomerId) : null;
+  if (account) {
+    note.textContent = `🔗 This bill goes into ${account.name}'s account in the app.`;
+    note.style.display = 'block';
+  } else {
+    note.textContent = '';
+    note.style.display = 'none';
+  }
 }
 
 /**
@@ -1084,9 +1100,11 @@ async function generatePDF() {
 
     let message = `Invoice ${invoiceNo} ${isEditingMode ? 'updated' : 'saved'}${IN_APP ? '.' : ' and PDF downloaded.'}`;
     if (result.inLedger) {
+      // A linked billing name's bill is in its main account's ledger
+      const ledgerName = result.ledgerCustomerName || customer.name;
       message += paidNow
-        ? `\n\nAdded to ${customer.name}'s ledger as paid: balance unchanged.`
-        : `\n\nAdded to ${customer.name}'s ledger: ${formatRupees(grandTotal)} to collect.`;
+        ? `\n\nAdded to ${ledgerName}'s ledger as paid: balance unchanged.`
+        : `\n\nAdded to ${ledgerName}'s ledger: ${formatRupees(grandTotal)} to collect.`;
       if (!result.pdfStored) message += '\n(The PDF was too large to attach to the ledger entry.)';
     } else {
       message += '\n\n(Old invoice from the previous website: not part of the app ledger.)';

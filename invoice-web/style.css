@@ -980,6 +980,17 @@ body {
     margin-bottom: 4px;
   }
 
+  /* "This bill goes into Subba Reddy's account" under a linked billing name */
+  .customer-link-note {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: #0e5e5a;
+    background: #e3f1ef;
+    border-radius: 6px;
+    padding: 6px 8px;
+    margin-top: 6px;
+  }
+
   /* Price boxes you can type in: Rate, Amount (before GST), Total (with GST) */
   .invoice-table input.money-input {
     background: #fff6d6;

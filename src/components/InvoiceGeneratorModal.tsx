@@ -24,6 +24,7 @@ import { toTitleCase } from '../utils/textFormatting';
 import { CUSTOMER_LEDGER } from '../utils/ledgerSync';
 import { saveInBackground, previewPartyBalance } from '../utils/offlineWrites';
 import { calculateInvoice, round2, type InvoiceLine } from '../utils/invoiceMath';
+import { describeInvoiceEntry, ledgerAccountFor } from '../utils/customerLinks';
 
 export interface InvoiceItem {
   id: string;
@@ -37,6 +38,8 @@ export interface CustomerOption {
   name: string;
   phone?: string;
   place?: string;
+  /** Linked billing name: its bills go into this customer's account */
+  ledgerCustomerId?: string;
 }
 
 interface InvoiceModalProps {
@@ -306,16 +309,27 @@ export function InvoiceGeneratorModal({
       // DD/MM/YYYY input → Date (keeps the current time of day so same-day entries sort correctly)
       const finalDate: Date = parseDateInput(invoiceDate) ?? now;
 
+      // A linked billing name (e.g. a company) sends its bills to the main account (its owner)
+      const billedCustomer = resolvedCustomerId ? customers.find((c) => c.id === resolvedCustomerId) : undefined;
+      const account = billedCustomer ? ledgerAccountFor(customers, billedCustomer) : undefined;
+      const billedElsewhere = !!billedCustomer && !!account && account.id !== billedCustomer.id;
+      const ledgerCustomerId = billedElsewhere && account ? account.id : resolvedCustomerId;
+
       // Store in transactions collection
-      if (userId && resolvedCustomerId) {
+      if (userId && ledgerCustomerId) {
         batch.set(doc(collection(db, 'transactions')), {
-          customerId: resolvedCustomerId,
+          customerId: ledgerCustomerId,
           userId,
           type: 'credit',
           amount: grandTotal,
-          description: `Invoice ${invoiceNumber}${
-            validItems.length > 0 ? ` (${validItems.map((i) => i.name.trim()).join(', ')})` : ''
-          }`,
+          description: describeInvoiceEntry(
+            invoiceNumber,
+            validItems.map((i) => i.name),
+            billedElsewhere && billedCustomer ? billedCustomer.name : undefined
+          ),
+          ...(billedElsewhere && billedCustomer
+            ? { billedToCustomerId: billedCustomer.id, billedToName: billedCustomer.name }
+            : {}),
           invoiceNo: invoiceNumber.trim(),
           invoiceDate: formatDateToDMY(finalDate),
           items: lineItemsData,
@@ -336,7 +350,7 @@ export function InvoiceGeneratorModal({
         // Customer directory balance updates straight away (offline too)
         previewPartyBalance(
           CUSTOMER_LEDGER,
-          { id: resolvedCustomerId },
+          { id: ledgerCustomerId },
           { balance: grandTotal, count: 1, date: finalDate }
         );
       }
@@ -348,7 +362,9 @@ export function InvoiceGeneratorModal({
 
       Alert.alert(
         'Invoice Saved! ✅',
-        `Invoice ${invoiceNumber} stored successfully!\nAmount ₹${grandTotal.toLocaleString('en-IN')} recorded in ledger.`,
+        `Invoice ${invoiceNumber} stored successfully!\nAmount ₹${grandTotal.toLocaleString('en-IN')} recorded in ${
+          billedElsewhere && account ? `${account.name}'s ledger` : 'ledger'
+        }.`,
         [{ text: 'OK', onPress: onClose }]
       );
     } catch (error) {

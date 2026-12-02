@@ -124,6 +124,7 @@ export default function VendorsScreen() {
   if (listRequest !== handledListRequest) {
     setHandledListRequest(listRequest);
     setSelectedVendor(null);
+    setSearchQuery(''); // the full list, not the last search
   }
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [dateFilter, setDateFilter] = useState<DateRange>('all');

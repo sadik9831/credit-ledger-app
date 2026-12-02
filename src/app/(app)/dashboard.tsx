@@ -30,6 +30,7 @@ import { InvoiceGeneratorModal } from '../../components/InvoiceGeneratorModal';
 import { formatDate } from '../../utils/dateFilters';
 import { CUSTOMER_LEDGER } from '../../utils/ledgerSync';
 import { saveInBackground, previewPartyBalance } from '../../utils/offlineWrites';
+import { ledgerAccountFor } from '../../utils/customerLinks';
 import { STOCK_ITEMS, formatRupees, needsAttention, summarizeStock, type StockItem, type StockSummary } from '../../utils/stock';
 
 interface Stats {
@@ -46,6 +47,8 @@ interface CustomerOption {
   place?: string;
   currentBalance?: number;
   lastTransactionAt?: any;
+  /** Linked billing name: its bills and payments go into this customer's account */
+  ledgerCustomerId?: string;
 }
 
 interface QuickPaymentItem {
@@ -109,6 +112,7 @@ export default function DashboardScreen() {
           place: d.place,
           currentBalance: bal,
           lastTransactionAt: d.lastTransactionAt,
+          ledgerCustomerId: d.ledgerCustomerId,
         });
       });
       setCustomers(list);
@@ -228,8 +232,10 @@ export default function DashboardScreen() {
       return;
     }
 
-    const matchedCustomer = customers.find(
-      (c) => c.name.trim().toLowerCase() === paymentData.customerName.trim().toLowerCase()
+    // A linked billing name's payment goes into the account its bills are in (its owner)
+    const matchedCustomer = ledgerAccountFor(
+      customers,
+      customers.find((c) => c.name.trim().toLowerCase() === paymentData.customerName.trim().toLowerCase())
     );
 
     try {

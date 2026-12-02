@@ -185,6 +185,8 @@ function customerFromDoc(snap) {
     lastTransactionAt: toMillis(data.lastTransactionAt),
     // Marked when used on this website (or imported from the old website)
     invoiceCustomer: data.invoiceCustomer === true || data.source === 'invoice-import',
+    // Linked billing name: its bills go into this customer's account (set in the app)
+    ledgerCustomerId: typeof data.ledgerCustomerId === 'string' && data.ledgerCustomerId !== snap.id ? data.ledgerCustomerId : '',
   };
 }
 
@@ -214,9 +216,10 @@ async function findLedgerEntries(invoiceId) {
   return { credit, payment, otherPayments };
 }
 
-function describeInvoice(invoiceNo, items) {
+/** "Invoice INV/2026-27/012 · RSR Constructions (Seal kit, Hose)" — the name only when billed to a linked name. */
+function describeInvoice(invoiceNo, items, billedToName = '') {
   const names = items.map((item) => String(item.name || '').trim()).filter(Boolean);
-  return `Invoice ${invoiceNo}${names.length ? ` (${names.join(', ')})` : ''}`;
+  return `Invoice ${invoiceNo}${billedToName ? ` · ${billedToName}` : ''}${names.length ? ` (${names.join(', ')})` : ''}`;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -340,13 +343,19 @@ async function getInvoice(invoiceId) {
 async function ledgerStatus(invoiceId) {
   const invoice = await getInvoice(invoiceId);
   const { credit, payment, otherPayments } = await findLedgerEntries(invoiceId);
+  // A linked billing name's invoice sits in the main account's ledger: name that account
+  let customerName = invoice.customerName || '';
+  if (credit && credit.customerId && credit.customerId !== invoice.customerId) {
+    const account = await getOwnDoc(doc(db, 'customers', credit.customerId));
+    if (account) customerName = customerFromDoc(account).name || customerName;
+  }
   return {
     inLedger: !!invoice.transactionId,
     creditExists: !!credit,
     creditAmount: credit ? Number(credit.amount) || 0 : 0,
     paymentExists: !!payment,
     otherPayments,
-    customerName: invoice.customerName || '',
+    customerName,
   };
 }
 
@@ -401,6 +410,32 @@ async function saveInvoice(invoice, { editingId = null, paidNow = false, pdf = n
     }
   }
 
+  // ---- Whose account (ledger) the bill goes to ----
+  // A linked billing name (e.g. "RSR Constructions") sends its bills to the main account (its
+  // owner). An edited invoice stays in the ledger it is already in.
+  const linked = inLedger && old ? await findLedgerEntries(editingId) : { credit: null, payment: null };
+  let ledgerId = customerId;
+  let ledgerRef = customerRef;
+  let ledgerCustomer = existingCustomer;
+  if (inLedger) {
+    const accountId = linked.credit
+      ? linked.credit.customerId
+      : linked.payment
+        ? linked.payment.customerId
+        : existingCustomer && existingCustomer.ledgerCustomerId;
+    if (accountId && accountId !== customerId) {
+      const accountSnap = await getOwnDoc(doc(db, 'customers', accountId));
+      // A main account deleted in the app: the bill stays with the billed customer
+      if (accountSnap) {
+        ledgerId = accountId;
+        ledgerRef = doc(db, 'customers', accountId);
+        ledgerCustomer = customerFromDoc(accountSnap);
+      }
+    }
+  }
+  const billedElsewhere = inLedger && ledgerId !== customerId;
+  const billedToName = String(invoice.customer.name || '').trim();
+
   // ---- Ledger entries ----
   let creditId = null;
   let paymentId = null;
@@ -410,14 +445,16 @@ async function saveInvoice(invoice, { editingId = null, paidNow = false, pdf = n
   let countChange = 0;
 
   if (inLedger) {
-    const linked = old ? await findLedgerEntries(editingId) : { credit: null, payment: null };
     const creditRef = linked.credit ? doc(db, 'transactions', linked.credit.id) : doc(collection(db, 'transactions'));
     creditId = creditRef.id;
 
     const credit = {
       type: 'credit',
       amount: total,
-      description: describeInvoice(invoiceNo, invoice.items),
+      description: describeInvoice(invoiceNo, invoice.items, billedElsewhere ? billedToName : ''),
+      // Billed to a linked name, booked in the main account: the app shows the billed name
+      billedToCustomerId: billedElsewhere ? customerId : null,
+      billedToName: billedElsewhere ? billedToName : null,
       invoiceNo,
       invoiceId: invRef.id,
       invoiceDate: isoToDMY(invoice.invoiceDate),
@@ -461,7 +498,7 @@ async function saveInvoice(invoice, { editingId = null, paidNow = false, pdf = n
     }
 
     if (linked.credit) batch.update(creditRef, { ...credit, updatedAt: now });
-    else batch.set(creditRef, { ...credit, customerId, userId, createdAt: now });
+    else batch.set(creditRef, { ...credit, customerId: ledgerId, userId, createdAt: now });
 
     // "Paid now": a payment for the full invoice amount, settling this invoice
     const oldPaymentAmount = linked.payment ? Number(linked.payment.amount) || 0 : 0;
@@ -487,7 +524,7 @@ async function saveInvoice(invoice, { editingId = null, paidNow = false, pdf = n
       };
       if (linked.payment) batch.update(paymentRef, { ...payment, updatedAt: now });
       // createdAt 1 ms later keeps the payment listed after its invoice
-      else batch.set(paymentRef, { ...payment, customerId, userId, createdAt: new Date(now.getTime() + 1) });
+      else batch.set(paymentRef, { ...payment, customerId: ledgerId, userId, createdAt: new Date(now.getTime() + 1) });
     } else if (linked.payment) {
       batch.delete(doc(db, 'transactions', linked.payment.id));
     }
@@ -507,16 +544,24 @@ async function saveInvoice(invoice, { editingId = null, paidNow = false, pdf = n
       });
     } else {
       const update = {
-        currentBalance: increment(balanceChange),
-        txnCount: increment(countChange),
         invoiceCustomer: true, // billed here: keep them in the invoice customer list
       };
-      if (txDate.getTime() > (existingCustomer.lastTransactionAt || 0)) update.lastTransactionAt = txDate;
       // Fill in address/GSTIN the customer record is missing (never overwrites saved details)
       for (const [key, value] of Object.entries(customerDetails)) {
         if (value && !existingCustomer[key]) update[key] = value;
       }
-      batch.update(customerRef, update);
+      // Balance of the account the entries are in (the main account for a linked billing name)
+      const balanceUpdate = {
+        currentBalance: increment(balanceChange),
+        txnCount: increment(countChange),
+      };
+      if (txDate.getTime() > (ledgerCustomer.lastTransactionAt || 0)) balanceUpdate.lastTransactionAt = txDate;
+      if (billedElsewhere) {
+        batch.update(customerRef, update);
+        batch.update(ledgerRef, balanceUpdate);
+      } else {
+        batch.update(customerRef, { ...update, ...balanceUpdate });
+      }
     }
   }
 
@@ -577,6 +622,8 @@ async function saveInvoice(invoice, { editingId = null, paidNow = false, pdf = n
     customerIsNew,
     inLedger,
     pdfStored: !!attachmentId,
+    // Whose ledger the bill is in (the main account for a linked billing name)
+    ledgerCustomerName: billedElsewhere && ledgerCustomer ? ledgerCustomer.name : '',
   };
 }
 
@@ -591,8 +638,10 @@ async function deleteInvoice(invoiceId) {
   if (credit) batch.delete(doc(db, 'transactions', credit.id));
   if (payment) batch.delete(doc(db, 'transactions', payment.id));
 
-  if ((credit || payment) && invoice.customerId) {
-    const customerRef = doc(db, 'customers', invoice.customerId);
+  // The entries' own customer: a linked billing name's bills are in the main account
+  const ledgerCustomerId = (credit && credit.customerId) || (payment && payment.customerId) || invoice.customerId;
+  if ((credit || payment) && ledgerCustomerId) {
+    const customerRef = doc(db, 'customers', ledgerCustomerId);
     const customerSnap = await getOwnDoc(customerRef);
     if (customerSnap && customerSnap.data().userId === userId) {
       const effect = (credit ? Number(credit.amount) || 0 : 0) - (payment ? Number(payment.amount) || 0 : 0);
