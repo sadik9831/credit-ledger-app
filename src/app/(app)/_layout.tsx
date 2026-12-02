@@ -15,6 +15,7 @@ import { signOut } from '../../firebase/auth';
 import { auth } from '../../firebaseConfig';
 import { router } from 'expo-router';
 import { useLedgerSync } from '../../utils/useLedgerSync';
+import { useStockSync } from '../../utils/useStockSync';
 import { OfflineChip } from '../../components/OfflineChip';
 import { Image } from 'expo-image';
 
@@ -50,6 +51,7 @@ function CustomDrawerContent(props: any) {
     { name: 'dashboard', label: 'Dashboard', icon: '📊' },
     { name: 'customers', label: 'Customers', icon: '👥' },
     { name: 'vendors', label: 'Vendors', icon: '🏢' },
+    { name: 'stock', label: 'Stock', icon: '📦' },
     { name: 'gst-invoice', label: 'GST Invoice', icon: '🧾' },
     { name: 'reports', label: 'Reports', icon: '📈' },
     { name: 'settings', label: 'Settings', icon: '⚙️' },
@@ -82,15 +84,17 @@ function CustomDrawerContent(props: any) {
                 },
               ]}
               // From the menu: the GST invoice opens without a preselected customer, and Customers /
-              // Vendors open their list (not the customer or vendor that was open before)
+              // Vendors / Stock open their list (not the customer, vendor or item that was open before)
               onPress={() =>
                 props.navigation.navigate(
                   item.name,
                   item.name === 'gst-invoice'
                     ? { customer: '' }
-                    : item.name === 'customers' || item.name === 'vendors'
-                      ? { list: String(Date.now()) }
-                      : undefined
+                    : item.name === 'stock'
+                      ? { list: String(Date.now()), filter: '' }
+                      : item.name === 'customers' || item.name === 'vendors'
+                        ? { list: String(Date.now()) }
+                        : undefined
                 )
               }
             >
@@ -220,6 +224,8 @@ export default function AppLayout() {
 
   // Keeps transaction numbers, payment splits and auto-descriptions correct for all customers
   useLedgerSync(user?.uid);
+  // Keeps each item's stored stock and average buying cost equal to its stock lines
+  useStockSync(user?.uid);
 
   return (
     <View style={{ flex: 1, position: 'relative' }}>
@@ -263,6 +269,13 @@ export default function AppLayout() {
           options={{
             title: 'Vendors',
             drawerLabel: 'Vendors',
+          }}
+        />
+        <Drawer.Screen
+          name="stock"
+          options={{
+            title: 'Stock',
+            drawerLabel: 'Stock',
           }}
         />
         <Drawer.Screen

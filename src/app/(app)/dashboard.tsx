@@ -30,6 +30,7 @@ import { InvoiceGeneratorModal } from '../../components/InvoiceGeneratorModal';
 import { formatDate } from '../../utils/dateFilters';
 import { CUSTOMER_LEDGER } from '../../utils/ledgerSync';
 import { saveInBackground, previewPartyBalance } from '../../utils/offlineWrites';
+import { STOCK_ITEMS, formatRupees, needsAttention, summarizeStock, type StockItem, type StockSummary } from '../../utils/stock';
 
 interface Stats {
   totalCustomers: number;
@@ -71,6 +72,8 @@ export default function DashboardScreen() {
     totalVendorBalance: 0,
   });
   const [customers, setCustomers] = useState<CustomerOption[]>([]);
+  const [stockSummary, setStockSummary] = useState<StockSummary | null>(null);
+  const [lowItemNames, setLowItemNames] = useState<string[]>([]);
   const [recentPayments, setRecentPayments] = useState<QuickPaymentItem[]>([]);
   const [showPaymentModal, setShowPaymentModal] = useState(false);
   const [showInvoiceModal, setShowInvoiceModal] = useState(false);
@@ -168,10 +171,26 @@ export default function DashboardScreen() {
       setRecentPayments(list.slice(0, 5));
     });
 
+    // Stock: number of items, value, and what is low
+    const unsubscribeStock = onSnapshot(
+      query(collection(db, STOCK_ITEMS), where('userId', '==', user.uid)),
+      (snapshot) => {
+        const items = snapshot.docs.map((d) => ({ id: d.id, ...(d.data() as any) }) as StockItem);
+        const summary = summarizeStock(items);
+        setStockSummary(summary.itemCount + summary.serviceCount > 0 ? summary : null);
+        setLowItemNames(
+          items
+            .filter(needsAttention)
+            .map((i) => i.name)
+        );
+      }
+    );
+
     return () => {
       unsubscribeCustomers();
       unsubscribeVendors();
       unsubscribeQuick();
+      unsubscribeStock();
     };
   }, [user]);
 
@@ -383,6 +402,51 @@ export default function DashboardScreen() {
           <Text style={[styles.cardSubText, { color: colors.textSecondary }]}>Payables</Text>
         </TouchableOpacity>
       </View>
+
+      {/* Stock: value and low-stock alert (shown once there are items) */}
+      {stockSummary && (
+        <View style={styles.section}>
+          <TouchableOpacity
+            style={[styles.actionButton, { backgroundColor: colors.card, borderColor: colors.border }]}
+            onPress={() => router.push({ pathname: '/(app)/stock', params: { list: String(Date.now()), filter: '' } })}
+          >
+            <View style={[styles.actionIcon, { backgroundColor: colors.primarySoft }]}>
+              <Text style={styles.actionIconText}>📦</Text>
+            </View>
+            <View style={styles.actionContent}>
+              <Text style={[styles.actionTitle, { color: colors.text }]}>
+                Stock · {stockSummary.itemCount} items
+              </Text>
+              <Text style={[styles.actionSubtitle, { color: colors.textSecondary }]}>
+                Stock value {formatRupees(Math.round(stockSummary.value))}
+              </Text>
+            </View>
+            <Text style={[styles.arrow, { color: colors.primary }]}>›</Text>
+          </TouchableOpacity>
+          {lowItemNames.length > 0 && (
+            <TouchableOpacity
+              style={[styles.actionButton, { backgroundColor: colors.cardWarning, borderColor: colors.cardWarning }]}
+              onPress={() =>
+                router.push({ pathname: '/(app)/stock', params: { list: String(Date.now()), filter: 'attention' } })
+              }
+            >
+              <View style={[styles.actionIcon, { backgroundColor: colors.surface }]}>
+                <Text style={styles.actionIconText}>⚠️</Text>
+              </View>
+              <View style={styles.actionContent}>
+                <Text style={[styles.actionTitle, { color: colors.text }]}>
+                  {lowItemNames.length} item{lowItemNames.length === 1 ? '' : 's'} low on stock
+                </Text>
+                <Text style={[styles.actionSubtitle, { color: colors.textSecondary }]} numberOfLines={1}>
+                  {lowItemNames.slice(0, 3).join(', ')}
+                  {lowItemNames.length > 3 ? ' …' : ''}
+                </Text>
+              </View>
+              <Text style={[styles.arrow, { color: colors.accent }]}>›</Text>
+            </TouchableOpacity>
+          )}
+        </View>
+      )}
 
       {/* Quick Actions */}
       <View style={styles.section}>

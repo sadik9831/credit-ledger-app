@@ -72,6 +72,19 @@ service cloud.firestore {
       allow update: if ownsExisting() && ownsIncoming();
     }
 
+    // Stock: one card per item, and every stock change as one line (stock = sum of the lines)
+    match /stock_items/{id} {
+      allow read, delete: if ownsExisting();
+      allow create: if ownsIncoming();
+      allow update: if ownsExisting() && ownsIncoming();
+    }
+
+    match /stock_moves/{id} {
+      allow read, delete: if ownsExisting();
+      allow create: if ownsIncoming();
+      allow update: if ownsExisting() && ownsIncoming();
+    }
+
     // Business profile: one document per user, keyed by their uid
     match /user_profiles/{uid} {
       allow read, write: if signedIn() && request.auth.uid == uid;
