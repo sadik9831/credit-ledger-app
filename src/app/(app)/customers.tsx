@@ -17,6 +17,8 @@ import { ContactPickerModal } from '../../components/ContactPickerModal';
 import { router, useLocalSearchParams } from 'expo-router';
 import { gstInvoiceHref } from '../../utils/gstInvoice';
 import { billingNamesOf, ledgerAccountFor, linkProblem } from '../../utils/customerLinks';
+import { useStockItems } from '../../hooks/useStockItems';
+import { removeStockLinesForRef } from '../../utils/stockWrites';
 import { normalizeName, normalizePhone } from '../../utils/contactMatching';
 import { db } from '../../firebaseConfig';
 import {
@@ -87,6 +89,8 @@ interface TransactionLineItem {
   quantity: number | string;
   price: number | string;
   total?: number;
+  // Picked from stock (the invoice took it out of stock)
+  itemId?: string;
 }
 
 interface Transaction {
@@ -162,6 +166,19 @@ export default function CustomersScreen() {
 
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
+  // Stock items: deleting an invoice entry that took items out of stock puts them back
+  const stockItems = useStockItems(user?.uid);
+  const stockById = new Map(stockItems.map((i) => [i.id, i]));
+  const putStockBack = (txs: { id: string; items?: TransactionLineItem[] }[]) => {
+    if (!user) return;
+    txs
+      .filter((t) => (t.items || []).some((line) => line.itemId))
+      .forEach((t) =>
+        removeStockLinesForRef(user.uid, t.id, stockById).catch((error) =>
+          console.warn('Stock not put back for', t.id, error)
+        )
+      );
+  };
   const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
 
   // "Customers" in the menu (and the dashboard card) opens the list, not the customer seen last:
@@ -651,6 +668,8 @@ export default function CustomersScreen() {
       const txToDelete = transactions.find((t) => t.id === transactionId);
       saveInBackground(deleteDoc(doc(db, 'transactions', transactionId)), 'deletion');
       deleteAttachment(txToDelete?.billAttachment?.attachmentId);
+      // Items the invoice took out of stock come back
+      if (txToDelete) putStockBack([txToDelete]);
       if (txToDelete) {
         previewPartyBalance(CUSTOMER_LEDGER, customerById(txToDelete.customerId), {
           balance: -balanceEffect(CUSTOMER_LEDGER, txToDelete),
@@ -958,6 +977,8 @@ export default function CustomersScreen() {
         saveInBackground(Promise.all(commits), 'deletion');
         // Bill files are removed separately (a missing file must not block the deletion)
         transSnapshot.docs.forEach((d) => deleteAttachment(d.data().billAttachment?.attachmentId));
+        // Items its invoices took out of stock come back
+        putStockBack(transSnapshot.docs.map((d) => ({ id: d.id, items: d.data().items })));
 
         if (selectedCustomer?.id === customerId) {
           setSelectedCustomer(null);

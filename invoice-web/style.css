@@ -980,6 +980,17 @@ body {
     margin-bottom: 4px;
   }
 
+  /* "📦 In stock 37 ft" under an item name picked from stock */
+  .stock-note {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #13894f;
+    margin-top: 3px;
+  }
+  .stock-note.short {
+    color: #d9342b;
+  }
+
   /* "This bill goes into Subba Reddy's account" under a linked billing name */
   .customer-link-note {
     font-size: 12.5px;

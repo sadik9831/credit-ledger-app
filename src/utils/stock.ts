@@ -78,7 +78,12 @@ export interface StockItem {
   updatedAt?: any;
 }
 
-export type StockMoveType = 'opening' | 'in' | 'out' | 'adjust';
+/**
+ * opening / in / out / adjust: typed on the item.
+ * purchase / sale / counter: made by a bill (vendor bill, invoice, counter sale) — they change or
+ * disappear together with that bill.
+ */
+export type StockMoveType = 'opening' | 'in' | 'out' | 'adjust' | 'purchase' | 'sale' | 'counter';
 
 export interface StockMove {
   id: string;
@@ -87,10 +92,17 @@ export interface StockMove {
   type: StockMoveType | string;
   /** + comes in, − goes out (in the item's unit) */
   qty: number;
-  /** Buying price per unit, for stock that comes in (opening stock, stock in) */
+  /** Buying price per unit, for stock that comes in (opening stock, stock in, purchase) */
   unitCost?: number;
+  /** Selling price per unit, for a sale */
+  unitPrice?: number;
   reason?: string;
   note?: string;
+  /** The bill this line belongs to (vendor_transactions / transactions / invoices / counter_sales) */
+  refCollection?: string;
+  refId?: string;
+  /** "Invoice INV/2026-27/012 · Ramesh", "Bill 1187 · Lakshmi Hose Traders", "Counter sale" */
+  refLabel?: string;
   date?: any;
   createdAt?: any;
   /** Saved on this phone, not uploaded yet */
@@ -102,7 +114,89 @@ export const MOVE_LABELS: Record<string, string> = {
   in: 'Stock in',
   out: 'Stock out',
   adjust: 'Adjustment',
+  purchase: 'Purchase',
+  sale: 'Sale',
+  counter: 'Counter sale',
 };
+
+/** A line made by a bill: change the bill, not the line. */
+export const isBillLine = (m: Pick<StockMove, 'refId'>) => !!m.refId;
+
+/** One stock item line on a bill, as the bill wants it (the bill's own stock lines are made from these). */
+export interface StockLineInput {
+  itemId: string;
+  /** + in (purchase), − out (sale), in the item's unit */
+  qty: number;
+  unitCost?: number;
+  unitPrice?: number;
+}
+
+/**
+ * Change in each item's stock when a bill's old lines are replaced by new ones
+ * (editing a bill; for a new bill there are no old lines, for a deleted bill no new ones).
+ */
+export function stockChangeByItem(oldMoves: Pick<StockMove, 'itemId' | 'qty'>[], newLines: Pick<StockLineInput, 'itemId' | 'qty'>[]) {
+  const change = new Map<string, number>();
+  oldMoves.forEach((m) => change.set(m.itemId, round3((change.get(m.itemId) ?? 0) - (Number(m.qty) || 0))));
+  newLines.forEach((l) => change.set(l.itemId, round3((change.get(l.itemId) ?? 0) + (Number(l.qty) || 0))));
+  return change;
+}
+
+/**
+ * Selling price for an invoice line from the item card: before GST, or with GST when the invoice
+ * is typed with prices that include GST.
+ */
+export function sellPriceFor(item: Pick<StockItem, 'sellPrice' | 'priceIncludesGst' | 'gstRate'>, invoiceIncludesGst: boolean): number {
+  const price = Number(item.sellPrice) || 0;
+  if (!price) return 0;
+  const rate = Number.isFinite(Number(item.gstRate)) ? Number(item.gstRate) : DEFAULT_GST_RATE;
+  if (!!item.priceIncludesGst === invoiceIncludesGst) return round2(price);
+  return invoiceIncludesGst ? round2(price * (1 + rate / 100)) : round2(price / (1 + rate / 100));
+}
+
+/** A line on a purchase bill or counter sale, as typed (qty and rate as text; rate per the chosen unit). */
+export interface EditableStockLine {
+  key: string;
+  itemId: string;
+  qty: string;
+  rate: string;
+  /** Typed in the buying unit (e.g. rolls) instead of the item's own unit (feet) */
+  inBuyUnit?: boolean;
+}
+
+/** How many of the item's own unit one typed unit is (1 roll = 50 ft → 50). */
+export const lineUnitFactor = (line: Pick<EditableStockLine, 'inBuyUnit'>, item?: Pick<StockItem, 'buyUnitQty'>) =>
+  line.inBuyUnit && Number(item?.buyUnitQty) > 0 ? Number(item?.buyUnitQty) : 1;
+
+/** Quantity, price per item unit and line total of a typed line. */
+export function lineFigures(line: EditableStockLine, item?: Pick<StockItem, 'buyUnitQty'>) {
+  const factor = lineUnitFactor(line, item);
+  const typedQty = parseNumber(line.qty);
+  const typedRate = parseNumber(line.rate);
+  const qtyTyped = Number.isFinite(typedQty) && typedQty > 0 ? typedQty : 0;
+  const rateTyped = Number.isFinite(typedRate) && typedRate > 0 ? typedRate : 0;
+  return {
+    /** In the item's own unit */
+    qty: round3(qtyTyped * factor),
+    /** Per item unit */
+    rate: factor ? rateTyped / factor : rateTyped,
+    total: round2(qtyTyped * rateTyped),
+  };
+}
+
+/** Stock items matching what is typed in an item box, best first (name starts with it, then A–Z). */
+export function suggestStockItems(items: StockItem[], typed: string, limit = 5): StockItem[] {
+  const q = foldText(typed);
+  if (!q) return [];
+  return items
+    .filter((i) => matchesStockSearch(i, typed))
+    .sort((a, b) => {
+      const aStarts = foldText(a.name).startsWith(q) ? 0 : 1;
+      const bStarts = foldText(b.name).startsWith(q) ? 0 : 1;
+      return aStarts - bStarts || a.name.localeCompare(b.name, 'en', { numeric: true, sensitivity: 'base' });
+    })
+    .slice(0, limit);
+}
 
 export const MOVE_REASONS: Record<'in' | 'out' | 'adjust', string[]> = {
   in: ['Bought', 'Customer returned', 'Found', 'Other'],

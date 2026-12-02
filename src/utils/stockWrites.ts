@@ -16,7 +16,9 @@ import {
   nextAverageCost,
   round2,
   round3,
+  stockChangeByItem,
   type StockItem,
+  type StockLineInput,
   type StockMove,
   type StockMoveType,
 } from './stock';
@@ -131,6 +133,149 @@ export function deleteStockMove(item: StockItem, move: StockMove): void {
     stock: increment(-round3(Number(move.qty) || 0)),
     updatedAt: new Date(),
   });
+  saveInBackground(batch.commit(), 'deletion');
+}
+
+// ---------------------------------------------------------------------------------------------
+// Stock lines made by bills (vendor bill, invoice, counter sale)
+// ---------------------------------------------------------------------------------------------
+
+/** The bill a set of stock lines belongs to. */
+export interface StockRef {
+  collection: 'vendor_transactions' | 'transactions' | 'invoices' | 'counter_sales';
+  id: string;
+  /** "Invoice INV/2026-27/012 · Ramesh" */
+  label: string;
+  type: 'purchase' | 'sale' | 'counter';
+  date: Date;
+}
+
+/** The stock lines a bill made earlier (to replace them when the bill is edited or deleted). */
+export async function getStockLinesForRef(userId: string, refId: string): Promise<StockMove[]> {
+  const snap = await getDocs(query(collection(db, STOCK_MOVES), where('userId', '==', userId), where('refId', '==', refId)));
+  return snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
+}
+
+/**
+ * Puts a bill's stock lines into the bill's own batch, so the bill and its stock change together:
+ * its old lines are removed, the new ones added, and each item's stock changes by the difference.
+ * Items no longer in the list (deleted) are skipped, so the bill still saves.
+ */
+export function stageStockLinesForRef(
+  batch: ReturnType<typeof writeBatch>,
+  userId: string,
+  ref: StockRef,
+  lines: StockLineInput[],
+  oldMoves: StockMove[],
+  itemsById: Map<string, StockItem>
+): void {
+  const now = new Date();
+  const kept = lines.filter((l) => {
+    const item = itemsById.get(l.itemId);
+    return item && !item.isService && round3(l.qty) !== 0;
+  });
+  oldMoves.forEach((m) => batch.delete(doc(db, STOCK_MOVES, m.id)));
+  kept.forEach((l) => {
+    batch.set(doc(collection(db, STOCK_MOVES)), {
+      ...cleanFields({
+        unitCost: l.unitCost && l.unitCost > 0 ? round2(l.unitCost) : undefined,
+        unitPrice: l.unitPrice && l.unitPrice > 0 ? round2(l.unitPrice) : undefined,
+      }),
+      userId,
+      itemId: l.itemId,
+      type: ref.type,
+      qty: round3(l.qty),
+      refCollection: ref.collection,
+      refId: ref.id,
+      refLabel: ref.label,
+      date: ref.date,
+      createdAt: now,
+    });
+  });
+  stockChangeByItem(oldMoves, kept).forEach((change, itemId) => {
+    const item = itemsById.get(itemId);
+    if (!item || change === 0) return;
+    const update: Record<string, any> = { stock: increment(change), updatedAt: now };
+    // Purchases at a price: the average buying cost (shown at once; the stock sync confirms it)
+    const bought = kept.find((l) => l.itemId === itemId && l.qty > 0 && (l.unitCost ?? 0) > 0);
+    if (ref.type === 'purchase' && bought && change > 0) update.avgCost = nextAverageCost(item, change, bought.unitCost as number);
+    batch.update(doc(db, STOCK_ITEMS, itemId), update);
+  });
+}
+
+/** A bill was deleted: its stock lines go too, and the stock comes back. */
+export async function removeStockLinesForRef(userId: string, refId: string, itemsById: Map<string, StockItem>): Promise<void> {
+  const oldMoves = await getStockLinesForRef(userId, refId);
+  if (!oldMoves.length) return;
+  const batch = writeBatch(db);
+  oldMoves.forEach((m) => batch.delete(doc(db, STOCK_MOVES, m.id)));
+  stockChangeByItem(oldMoves, []).forEach((change, itemId) => {
+    if (change !== 0 && itemsById.has(itemId)) {
+      batch.update(doc(db, STOCK_ITEMS, itemId), { stock: increment(change), updatedAt: new Date() });
+    }
+  });
+  saveInBackground(batch.commit(), 'stock lines');
+}
+
+// ---------------------------------------------------------------------------------------------
+// Counter sales (cash / UPI, no customer, no bill)
+// ---------------------------------------------------------------------------------------------
+
+export const COUNTER_SALES = 'counter_sales';
+
+/** "2026-12-03" in the phone's own time zone: today's counter sales are read by this day. */
+export function dayKey(date: Date): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
+export interface CounterSaleLine {
+  itemId: string;
+  name: string;
+  /** In the item's unit */
+  quantity: number;
+  unit: string;
+  /** Per unit, as charged (GST included) */
+  price: number;
+  total: number;
+}
+
+/** Saves a counter sale; its stock items go out of stock in the same batch. Returns its id. */
+export function saveCounterSale(
+  userId: string,
+  lines: CounterSaleLine[],
+  paidBy: 'cash' | 'upi',
+  itemsById: Map<string, StockItem>
+): string {
+  const now = new Date();
+  const ref = doc(collection(db, COUNTER_SALES));
+  const total = round2(lines.reduce((sum, l) => sum + l.total, 0));
+  const batch = writeBatch(db);
+  batch.set(ref, { userId, date: now, day: dayKey(now), items: lines, total, paidBy, createdAt: now });
+  stageStockLinesForRef(
+    batch,
+    userId,
+    { collection: 'counter_sales', id: ref.id, label: `Counter sale · ${paidBy === 'upi' ? 'UPI' : 'Cash'}`, type: 'counter', date: now },
+    lines.map((l) => ({ itemId: l.itemId, qty: -l.quantity, unitPrice: l.price })),
+    [],
+    itemsById
+  );
+  saveInBackground(batch.commit(), 'counter sale');
+  return ref.id;
+}
+
+/** Deletes a counter sale; its items come back into stock. */
+export async function deleteCounterSale(userId: string, saleId: string, itemsById: Map<string, StockItem>): Promise<void> {
+  const oldMoves = await getStockLinesForRef(userId, saleId);
+  const batch = writeBatch(db);
+  batch.delete(doc(db, COUNTER_SALES, saleId));
+  stageStockLinesForRef(
+    batch,
+    userId,
+    { collection: 'counter_sales', id: saleId, label: '', type: 'counter', date: new Date() },
+    [],
+    oldMoves,
+    itemsById
+  );
   saveInBackground(batch.commit(), 'deletion');
 }
 

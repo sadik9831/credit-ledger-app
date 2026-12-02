@@ -9,6 +9,7 @@ import {
   STOCK_MOVES,
   formatQty,
   formatRupees,
+  isBillLine,
   itemCost,
   movesWithBalance,
   stockStatus,
@@ -17,7 +18,7 @@ import {
   type StockMove,
 } from '../../utils/stock';
 import { addStockMove, deleteStockMove } from '../../utils/stockWrites';
-import { confirmAction } from '../../utils/dialogs';
+import { confirmAction, showMessage } from '../../utils/dialogs';
 import { StatusPill } from './StatusPill';
 import { StockMoveModal, type MoveKind } from './StockMoveModal';
 
@@ -64,6 +65,14 @@ export function ItemDetailsView({ item, userId, onBack, onEdit }: Props) {
 
   const askDelete = (m: StockMove) => {
     const what = `${MOVE_LABELS[m.type] ?? 'Line'} ${formatQty(m.qty, item.unit, { sign: true })} on ${formatDate(m.date)}`;
+    if (isBillLine(m)) {
+      // The bill owns this line: editing or deleting the bill changes it
+      showMessage(
+        'Part of a bill',
+        `${what}\n${m.refLabel ?? ''}\n\nTo change it, edit or delete that ${m.type === 'purchase' ? 'purchase bill (Vendors)' : m.type === 'counter' ? 'counter sale' : 'invoice'}. The stock follows.`
+      );
+      return;
+    }
     confirmAction(
       'Delete this line?',
       `${what}\n\nThe stock changes back by the same amount.`,
@@ -174,8 +183,9 @@ export function ItemDetailsView({ item, userId, onBack, onEdit }: Props) {
                   const qty = Number(m.qty) || 0;
                   const details = [
                     formatDate(m.date),
+                    m.refLabel,
                     m.reason && m.reason !== MOVE_LABELS[m.type] ? m.reason : '',
-                    m.unitCost ? `at ${formatRupees(m.unitCost)}` : '',
+                    m.unitCost ? `at ${formatRupees(m.unitCost)}` : m.unitPrice ? `sold at ${formatRupees(m.unitPrice)}` : '',
                     m.note,
                   ]
                     .filter(Boolean)
@@ -208,7 +218,9 @@ export function ItemDetailsView({ item, userId, onBack, onEdit }: Props) {
               </View>
             )}
             {history.length > 0 && (
-              <Text style={[styles.tip, { color: colors.textSecondary }]}>Tap a line to delete it.</Text>
+              <Text style={[styles.tip, { color: colors.textSecondary }]}>
+                Tap a line to delete it. Lines from bills change with their bill.
+              </Text>
             )}
           </>
         )}

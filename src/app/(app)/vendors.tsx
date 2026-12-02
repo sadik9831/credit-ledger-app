@@ -11,6 +11,7 @@ import {
   Platform,
   KeyboardAvoidingView,
   Pressable,
+  Switch,
 } from 'react-native';
 import { useState, useEffect, useContext } from 'react';
 import { useLocalSearchParams } from 'expo-router';
@@ -59,11 +60,17 @@ import {
   BillAttachmentPicker,
   BillAttachmentViewer,
 } from '../../components/BillAttachmentSection';
+import { useStockItems } from '../../hooks/useStockItems';
+import { StockLinesEditor } from '../../components/stock/StockLinesEditor';
+import { lineFigures, parseNumber, round2, type EditableStockLine } from '../../utils/stock';
+import { getStockLinesForRef, removeStockLinesForRef, stageStockLinesForRef } from '../../utils/stockWrites';
 
 interface Vendor {
   id: string;
   name: string;
   phone?: string;
+  // "Enter items from this bill": purchase bills list stock items, and stock goes up
+  itemBills?: boolean;
   createdAt?: any;
   // Summary kept up to date by the background ledger sync
   currentBalance?: number;
@@ -76,6 +83,9 @@ interface TransactionLineItem {
   quantity: number | string;
   price: number | string;
   total?: number;
+  // Stock item this line added to stock (quantity in its unit, price per unit without GST)
+  itemId?: string;
+  unit?: string;
 }
 
 interface Transaction {
@@ -161,6 +171,38 @@ export default function VendorsScreen() {
     setEditingTransactionId(null);
     setAttachedBill(null);
     setTransactionData({ type: 'debit', amount: '', description: '', invoiceNo: '', date: formatDateToDMY() });
+    setBillLines([]);
+    setBillGst('18');
+  };
+
+  // ---- Purchase bills with items (for vendors switched to "Enter items from this bill") ----
+  const stockItems = useStockItems(user?.uid);
+  const stockById = new Map(stockItems.map((i) => [i.id, i]));
+  const [billLines, setBillLines] = useState<EditableStockLine[]>([]);
+  const [billGst, setBillGst] = useState('18');
+  const liveSelectedVendor = vendors.find((v) => v.id === selectedVendor?.id);
+  const vendorItemBills = !!liveSelectedVendor?.itemBills;
+  const billSubtotal = round2(billLines.reduce((sum, l) => sum + lineFigures(l, stockById.get(l.itemId)).total, 0));
+  const billGstRate = Math.max(0, parseNumber(billGst) || 0);
+  const billTax = round2((billSubtotal * billGstRate) / 100);
+  const billTotal = round2(billSubtotal + billTax);
+  const usingBillItems = transactionData.type === 'debit' && vendorItemBills && billLines.length > 0;
+
+  const setVendorItemBills = (on: boolean) => {
+    if (!selectedVendor) return;
+    saveInBackground(updateDoc(doc(db, 'vendors', selectedVendor.id), { itemBills: on }), 'vendor');
+  };
+
+  /** Items the vendor's bills added to stock go back out when the bill is deleted. */
+  const takeBillStockBack = (txs: { id: string; items?: TransactionLineItem[] }[]) => {
+    if (!user) return;
+    txs
+      .filter((t) => (t.items || []).some((line) => line.itemId))
+      .forEach((t) =>
+        removeStockLinesForRef(user.uid, t.id, stockById).catch((error) =>
+          console.warn('Stock not taken back for', t.id, error)
+        )
+      );
   };
 
   // Fetch vendors
@@ -297,12 +339,22 @@ export default function VendorsScreen() {
   };
 
   const addTransaction = async () => {
-    if (!selectedVendor || !transactionData.amount.trim()) {
+    if (!selectedVendor || (!usingBillItems && !transactionData.amount.trim())) {
       Alert.alert('Required', 'Please enter amount');
       return;
     }
+    if (usingBillItems) {
+      const missing = billLines.find((l) => {
+        const f = lineFigures(l, stockById.get(l.itemId));
+        return !stockById.get(l.itemId) || !(f.qty > 0);
+      });
+      if (missing) {
+        Alert.alert('Check the items', `Type the quantity for ${stockById.get(missing.itemId)?.name ?? 'every item'}, or remove it.`);
+        return;
+      }
+    }
 
-    const amt = parseFloat(transactionData.amount);
+    const amt = usingBillItems ? billTotal : parseFloat(transactionData.amount);
     if (isNaN(amt) || amt <= 0) {
       Alert.alert('Invalid Amount', 'Please enter a valid positive amount');
       return;
@@ -356,7 +408,10 @@ export default function VendorsScreen() {
 
       const description = isPayment
         ? (wantsAutoDescription ? split?.description : userDescription) || 'Payment Made'
-        : userDescription || 'Purchase on Credit';
+        : userDescription ||
+          (usingBillItems
+            ? `Purchase (${billLines.map((l) => stockById.get(l.itemId)?.name).filter(Boolean).join(', ')})`
+            : 'Purchase on Credit');
 
       const trimmedInvoiceNo = transactionData.invoiceNo.trim();
       const payload: any = {
@@ -380,6 +435,55 @@ export default function VendorsScreen() {
         { collection: 'vendor_transactions', id: txRef.id }
       );
       payload.billAttachment = savedBill;
+
+      // Items from the bill: listed on the transaction, and added to stock in the same batch
+      const hadStockItems = (original?.items || []).some((line) => line.itemId);
+      if (usingBillItems) {
+        payload.items = billLines.map((l) => {
+          const item = stockById.get(l.itemId);
+          const f = lineFigures(l, item);
+          return {
+            itemId: l.itemId,
+            name: item?.name ?? '',
+            quantity: f.qty,
+            unit: item?.unit ?? 'pcs',
+            price: round2(f.rate),
+            total: f.total,
+          };
+        });
+        payload.subtotal = billSubtotal;
+        payload.tax = billTax;
+        payload.taxPercent = billGstRate;
+        payload.grandTotal = billTotal;
+      } else if (hadStockItems) {
+        payload.items = deleteField();
+        payload.subtotal = deleteField();
+        payload.tax = deleteField();
+        payload.taxPercent = deleteField();
+        payload.grandTotal = deleteField();
+      }
+      if (usingBillItems || hadStockItems) {
+        const oldMoves = editingTransactionId && user ? await getStockLinesForRef(user.uid, editingTransactionId) : [];
+        stageStockLinesForRef(
+          batch,
+          user?.uid ?? '',
+          {
+            collection: 'vendor_transactions',
+            id: txRef.id,
+            label: `Bill${trimmedInvoiceNo ? ` ${trimmedInvoiceNo}` : ''} · ${selectedVendor.name}`,
+            type: 'purchase',
+            date: txDate,
+          },
+          usingBillItems
+            ? billLines.map((l) => {
+                const f = lineFigures(l, stockById.get(l.itemId));
+                return { itemId: l.itemId, qty: f.qty, unitCost: f.rate };
+              })
+            : [],
+          oldMoves,
+          stockById
+        );
+      }
 
       if (editingTransactionId) {
         batch.update(txRef, {
@@ -518,6 +622,8 @@ export default function VendorsScreen() {
       const txToDelete = transactions.find((t) => t.id === transactionId);
       saveInBackground(deleteDoc(doc(db, 'vendor_transactions', transactionId)), 'deletion');
       deleteAttachment(txToDelete?.billAttachment?.attachmentId);
+      // Items this bill added to stock go back out
+      if (txToDelete) takeBillStockBack([txToDelete]);
       if (txToDelete) {
         previewPartyBalance(VENDOR_LEDGER, vendorById(txToDelete.vendorId), {
           balance: -balanceEffect(VENDOR_LEDGER, txToDelete),
@@ -547,6 +653,18 @@ export default function VendorsScreen() {
       invoiceNo: transaction.invoiceNo || '',
       date: formatDateToDMY(transaction.date),
     });
+    // A bill with stock items: its items can be changed (and stock follows)
+    setBillLines(
+      (transaction.items || [])
+        .filter((line) => line.itemId)
+        .map((line, index) => ({
+          key: `e${index}-${line.itemId}`,
+          itemId: line.itemId as string,
+          qty: String(line.quantity ?? ''),
+          rate: String(line.price ?? ''),
+        }))
+    );
+    setBillGst(String(transaction.taxPercent ?? 18));
     setAttachedBill(
       transaction.billAttachment ||
         (transaction.invoicePhoto
@@ -585,6 +703,8 @@ export default function VendorsScreen() {
         saveInBackground(Promise.all(commits), 'deletion');
         // Bill files are removed separately (a missing file must not block the deletion)
         transSnapshot.docs.forEach((d) => deleteAttachment(d.data().billAttachment?.attachmentId));
+        // Items its bills added to stock go back out
+        takeBillStockBack(transSnapshot.docs.map((d) => ({ id: d.id, items: d.data().items })));
 
         if (selectedVendor?.id === vendorId) {
           setSelectedVendor(null);
@@ -1421,17 +1541,68 @@ export default function VendorsScreen() {
                   </TouchableOpacity>
                 </View>
 
-                <TextInput
-                  style={[
-                    styles.input,
-                    { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
-                  ]}
-                  placeholder="Amount (₹)"
-                  keyboardType="decimal-pad"
-                  value={transactionData.amount}
-                  onChangeText={(text) => setTransactionData({ ...transactionData, amount: text })}
-                  placeholderTextColor="#999"
-                />
+                {/* Purchase bill: its items go into stock (switched on per vendor) */}
+                {transactionData.type === 'debit' && (
+                  <View style={[styles.itemBillBox, { borderColor: colors.border, backgroundColor: colors.surfaceSecondary }]}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={{ fontSize: 14, fontWeight: '700', color: colors.text }}>📦 Enter items from this bill</Text>
+                        <Text style={{ fontSize: 11, color: colors.textSecondary, marginTop: 1 }}>
+                          {vendorItemBills
+                            ? `Stock goes up. Stays on for ${selectedVendor?.name ?? 'this vendor'}.`
+                            : 'Off: only the bill amount, like before.'}
+                        </Text>
+                      </View>
+                      <Switch
+                        value={vendorItemBills}
+                        onValueChange={setVendorItemBills}
+                        trackColor={{ true: colors.primaryLight, false: colors.border }}
+                        thumbColor={vendorItemBills ? colors.primary : '#f4f3f4'}
+                      />
+                    </View>
+                    {vendorItemBills && (
+                      <View style={{ marginTop: 10 }}>
+                        <StockLinesEditor items={stockItems} lines={billLines} onChange={setBillLines} mode="purchase" />
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                          <Text style={{ fontSize: 12.5, color: colors.textSecondary }}>GST %</Text>
+                          <TextInput
+                            style={[
+                              styles.input,
+                              { marginBottom: 0, width: 64, backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
+                            ]}
+                            keyboardType="decimal-pad"
+                            value={billGst}
+                            onChangeText={setBillGst}
+                          />
+                          {billLines.length > 0 ? (
+                            <Text style={{ flex: 1, textAlign: 'right', fontSize: 12.5, color: colors.text }}>
+                              ₹{billSubtotal.toLocaleString('en-IN')} + GST ₹{billTax.toLocaleString('en-IN')}
+                            </Text>
+                          ) : null}
+                        </View>
+                      </View>
+                    )}
+                  </View>
+                )}
+
+                {usingBillItems ? (
+                  <View style={[styles.input, styles.billTotalRow, { backgroundColor: colors.primarySoft, borderColor: colors.primaryTint }]}>
+                    <Text style={{ fontSize: 13, color: colors.textSecondary }}>Bill amount (items + GST)</Text>
+                    <Text style={{ fontSize: 16, fontWeight: '800', color: colors.text }}>₹{billTotal.toLocaleString('en-IN')}</Text>
+                  </View>
+                ) : (
+                  <TextInput
+                    style={[
+                      styles.input,
+                      { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
+                    ]}
+                    placeholder="Amount (₹)"
+                    keyboardType="decimal-pad"
+                    value={transactionData.amount}
+                    onChangeText={(text) => setTransactionData({ ...transactionData, amount: text })}
+                    placeholderTextColor="#999"
+                  />
+                )}
 
                 <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>
                   Transaction Date (DD/MM/YYYY)
@@ -2188,6 +2359,17 @@ const styles = StyleSheet.create({
   invoiceBannerDate: {
     fontSize: 12,
     marginTop: 2,
+  },
+  itemBillBox: {
+    borderWidth: 1,
+    borderRadius: 10,
+    padding: 12,
+    marginBottom: 12,
+  },
+  billTotalRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
   },
   itemsCard: {
     marginTop: 12,

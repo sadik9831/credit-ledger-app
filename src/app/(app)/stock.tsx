@@ -41,6 +41,7 @@ import {
 import { AddManyItemsModal } from '../../components/stock/AddManyItemsModal';
 import { BulkCountModal } from '../../components/stock/BulkCountModal';
 import { MoveGroupModal } from '../../components/stock/MoveGroupModal';
+import { CounterSaleModal } from '../../components/stock/CounterSaleModal';
 import { ItemDetailsView } from '../../components/stock/ItemDetailsView';
 import { ItemFormModal } from '../../components/stock/ItemFormModal';
 import { StartFromInvoicesModal } from '../../components/stock/StartFromInvoicesModal';
@@ -69,6 +70,7 @@ export default function StockScreen() {
   const [showImport, setShowImport] = useState(false);
   const [showAddChooser, setShowAddChooser] = useState(false);
   const [showAddMany, setShowAddMany] = useState(false);
+  const [showCounterSale, setShowCounterSale] = useState(false);
 
   // Select mode: tick many items, then move them to a group, type their counts, or delete them
   const [selectMode, setSelectMode] = useState(false);
@@ -213,6 +215,7 @@ export default function StockScreen() {
           </View>
         </Modal>
       )}
+      {showCounterSale && user && <CounterSaleModal userId={user.uid} onClose={() => setShowCounterSale(false)} />}
       {showAddMany && user && (
         <AddManyItemsModal
           existingNames={items.map((i) => i.name)}
@@ -453,6 +456,15 @@ export default function StockScreen() {
               </TouchableOpacity>
             </View>
 
+            {!selectMode && (
+              <TouchableOpacity
+                style={[styles.counterButton, { backgroundColor: colors.primarySoft, borderColor: colors.primaryTint }]}
+                onPress={() => setShowCounterSale(true)}
+              >
+                <Text style={[styles.counterButtonText, { color: colors.primary }]}>🧾 Counter sale (cash / UPI, no bill)</Text>
+              </TouchableOpacity>
+            )}
+
             <TextInput
               style={[styles.search, { backgroundColor: colors.card, borderColor: colors.border, color: colors.text }]}
               placeholder="🔍 Search name, part no., size or rack…"
@@ -589,6 +601,8 @@ const styles = StyleSheet.create({
   emptyText: { fontSize: 13.5, textAlign: 'center', lineHeight: 19, marginBottom: 8 },
   bigButton: { alignSelf: 'stretch', paddingVertical: 13, borderRadius: 10, alignItems: 'center' },
   bigButtonText: { color: '#fff', fontWeight: '700', fontSize: 14.5 },
+  counterButton: { borderWidth: 1, borderRadius: 10, paddingVertical: 10, alignItems: 'center', marginBottom: 10 },
+  counterButtonText: { fontWeight: '700', fontSize: 13.5 },
   outlineButton: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, borderWidth: 1 },
   outlineButtonText: { fontWeight: '700', fontSize: 13 },
   tick: { width: 24, height: 24, borderRadius: 6, borderWidth: 2, alignItems: 'center', justifyContent: 'center' },

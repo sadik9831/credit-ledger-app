@@ -16,6 +16,8 @@ let isSaving = false;
 
 // All of the app's customers, and the GST invoice customers shown in this website's list
 let allCustomers = [];
+// Stock items (from the app's Stock screen) offered in the item name boxes
+let allStockItems = [];
 let customers = [];
 let appStarted = false;
 
@@ -363,7 +365,7 @@ function addItem(item) {
   const row = document.createElement('tr');
   row.innerHTML = `
   <td class="sno"></td>
-  <td><input type="text" onchange="recalculate(this)" /></td>
+  <td><input type="text" list="stock-items" autocomplete="off" oninput="onItemNameInput(this)" onchange="recalculate(this)" /><span class="stock-note pdf-hide"></span></td>
   <td>18%</td>
   <td><input type="number" value="1" min="0" step="any" onchange="recalculate(this)" /></td>
   <td><input type="number" class="rate-input money-input" value="0" min="0" step="0.01" onchange="recalculate(this)" /></td>
@@ -388,10 +390,90 @@ function addItem(item) {
       row.dataset.entered = String(item.basis === 'total' ? item.total : item.amount);
     }
     if (Number(item.rateExact) > 0) row.dataset.rateExact = String(item.rateExact);
+    if (item.itemId) row.dataset.itemId = String(item.itemId);
   }
   tbody.appendChild(row);
+  showStockNote(row);
   updateSerialNumbers();
   if (!item) recalculate();
+}
+
+// ============ STOCK ============
+
+/** Loads the stock items into the item boxes' suggestions (a <datalist>). */
+async function loadStockItems() {
+  try {
+    allStockItems = await DB().listStockItems();
+  } catch (error) {
+    console.warn('Stock items not loaded', error);
+    allStockItems = [];
+  }
+  let list = document.getElementById('stock-items');
+  if (!list) {
+    list = document.createElement('datalist');
+    list.id = 'stock-items';
+    document.body.appendChild(list);
+  }
+  list.innerHTML = '';
+  allStockItems.forEach((item) => {
+    const option = document.createElement('option');
+    option.value = item.name;
+    option.label = item.isService ? 'Service' : `In stock ${formatStockQty(item.stock, item.unit)}`;
+    list.appendChild(option);
+  });
+  document.querySelectorAll('#item-body tr').forEach(showStockNote);
+}
+
+const UNIT_SHORT = { pcs: 'pcs', ft: 'ft', m: 'm', l: 'L', kg: 'kg', set: 'set', box: 'box' };
+function formatStockQty(n, unit) {
+  const value = Math.round((Number(n) || 0) * 1000) / 1000;
+  return `${value < 0 ? '−' : ''}${Math.abs(value).toLocaleString('en-IN', { maximumFractionDigits: 3 })} ${UNIT_SHORT[unit] || unit || 'pcs'}`;
+}
+
+const findStockItem = (name) => {
+  const wanted = String(name || '').trim().toLowerCase();
+  return wanted ? allStockItems.find((item) => item.name.toLowerCase() === wanted) : undefined;
+};
+
+/** Typing / picking in an item name box: a stock item name links the row to that item. */
+function onItemNameInput(input) {
+  const row = input.closest('tr');
+  const item = findStockItem(input.value);
+  const wasLinked = row.dataset.itemId;
+  if (item) {
+    row.dataset.itemId = item.id;
+    const rateInput = row.children[4].children[0];
+    // Picked just now and no price typed yet: the item's selling price (this website adds 18% GST)
+    if (wasLinked !== item.id && !(parseFloat(rateInput.value) > 0) && item.sellPrice > 0) {
+      const rate = item.priceIncludesGst ? item.sellPrice / 1.18 : item.sellPrice;
+      rateInput.value = (Math.round(rate * 100) / 100).toFixed(2);
+      recalculate(rateInput);
+    }
+  } else {
+    delete row.dataset.itemId;
+  }
+  showStockNote(row);
+}
+
+/** "📦 In stock 37 ft" under a row's name box (not in the PDF). */
+function showStockNote(row) {
+  const note = row.querySelector('.stock-note');
+  if (!note) return;
+  const item = row.dataset.itemId ? allStockItems.find((i) => i.id === row.dataset.itemId) : undefined;
+  if (!item) {
+    note.textContent = '';
+    note.style.display = 'none';
+    return;
+  }
+  const qty = parseFloat(row.children[3].children[0].value) || 0;
+  const short = !item.isService && qty > item.stock && !isEditingMode;
+  note.textContent = item.isService
+    ? '📦 Service (no stock)'
+    : short
+      ? `📦 Only ${formatStockQty(item.stock, item.unit)} in stock (you can still sell)`
+      : `📦 In stock ${formatStockQty(item.stock, item.unit)}`;
+  note.className = `stock-note pdf-hide${short ? ' short' : ''}`;
+  note.style.display = 'block';
 }
 
 /** "+ Add Item" under the item cards: adds a card and puts the cursor in its name box. */
@@ -437,6 +519,7 @@ function recalculate(changedInput) {
   const isInterState = isInterStateSale();
 
   rows.forEach((row) => {
+    showStockNote(row); // "only 5 ft in stock" follows the quantity
     const qtyInput = row.children[3].children[0];
     const rateInput = row.children[4].children[0];
     const amountInput = row.children[5].children[0];
@@ -611,6 +694,7 @@ async function loadCustomers() {
   try {
     setStatus(customerLoading, 'Loading customers...', 'loading');
     allCustomers = await DB().listCustomers();
+    loadStockItems(); // item name suggestions (not awaited: customers show first)
     // Only GST invoice customers in the list (ledger customers stay in the app; a selected one stays listed)
     customers = allCustomers.filter((c) => c.forInvoices || c.id === selected);
     renderCustomerOptions();
@@ -836,6 +920,8 @@ function collectItems() {
       basis: row.dataset.basis || 'rate', // which box the price was typed in
       // exact price per piece when it was worked out from a typed amount/total (keeps totals exact)
       rateExact: row.dataset.rateExact ? parseFloat(row.dataset.rateExact) : undefined,
+      // picked from stock: saving takes it out of stock
+      itemId: row.dataset.itemId || undefined,
     });
   });
   return items;
@@ -1097,6 +1183,7 @@ async function generatePDF() {
     }
 
     window.dispatchEvent(new CustomEvent('invoice-saved', { detail: { ...result, invoiceNo, fileName } }));
+    loadStockItems(); // stock left after this invoice
 
     let message = `Invoice ${invoiceNo} ${isEditingMode ? 'updated' : 'saved'}${IN_APP ? '.' : ' and PDF downloaded.'}`;
     if (result.inLedger) {

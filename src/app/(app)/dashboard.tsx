@@ -27,6 +27,7 @@ import { useTheme } from '../../context/ThemeContext';
 import { useBusiness } from '../../context/BusinessContext';
 import { useRouter } from 'expo-router';
 import { InvoiceGeneratorModal } from '../../components/InvoiceGeneratorModal';
+import { CounterSaleModal } from '../../components/stock/CounterSaleModal';
 import { formatDate } from '../../utils/dateFilters';
 import { CUSTOMER_LEDGER } from '../../utils/ledgerSync';
 import { saveInBackground, previewPartyBalance } from '../../utils/offlineWrites';
@@ -80,6 +81,7 @@ export default function DashboardScreen() {
   const [recentPayments, setRecentPayments] = useState<QuickPaymentItem[]>([]);
   const [showPaymentModal, setShowPaymentModal] = useState(false);
   const [showInvoiceModal, setShowInvoiceModal] = useState(false);
+  const [showCounterSale, setShowCounterSale] = useState(false);
   const [editingPaymentId, setEditingPaymentId] = useState<string | null>(null);
   const [editingPaymentItem, setEditingPaymentItem] = useState<QuickPaymentItem | null>(null);
 
@@ -474,6 +476,24 @@ export default function DashboardScreen() {
           <Text style={[styles.arrow, { color: colors.primary }]}>›</Text>
         </TouchableOpacity>
 
+        {stockSummary && (
+          <TouchableOpacity
+            style={[styles.actionButton, { backgroundColor: colors.card, borderColor: colors.border }]}
+            onPress={() => setShowCounterSale(true)}
+          >
+            <View style={[styles.actionIcon, { backgroundColor: colors.primarySoft }]}>
+              <Text style={styles.actionIconText}>💵</Text>
+            </View>
+            <View style={styles.actionContent}>
+              <Text style={[styles.actionTitle, { color: colors.text }]}>Counter Sale</Text>
+              <Text style={[styles.actionSubtitle, { color: colors.textSecondary }]}>
+                Cash / UPI sale without a bill · stock goes down
+              </Text>
+            </View>
+            <Text style={[styles.arrow, { color: colors.primary }]}>›</Text>
+          </TouchableOpacity>
+        )}
+
         <TouchableOpacity
           style={[styles.actionButton, { backgroundColor: colors.card, borderColor: colors.border }]}
           onPress={viewReports}
@@ -726,6 +746,7 @@ export default function DashboardScreen() {
         customers={customers}
         userId={user?.uid}
       />
+      {showCounterSale && user && <CounterSaleModal userId={user.uid} onClose={() => setShowCounterSale(false)} />}
     </ScrollView>
   );
 }

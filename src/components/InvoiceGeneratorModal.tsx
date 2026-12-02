@@ -25,12 +25,19 @@ import { CUSTOMER_LEDGER } from '../utils/ledgerSync';
 import { saveInBackground, previewPartyBalance } from '../utils/offlineWrites';
 import { calculateInvoice, round2, type InvoiceLine } from '../utils/invoiceMath';
 import { describeInvoiceEntry, ledgerAccountFor } from '../utils/customerLinks';
+import { useStockItems } from '../hooks/useStockItems';
+import { formatQty, round3, sellPriceFor, type StockItem } from '../utils/stock';
+import { stageStockLinesForRef } from '../utils/stockWrites';
+import { StockItemSuggestions } from './stock/StockItemSuggestions';
 
 export interface InvoiceItem {
   id: string;
   name: string;
   quantity: string;
   price: string;
+  /** Picked from stock: saving the invoice takes it out of stock */
+  itemId?: string;
+  unit?: string;
 }
 
 export interface CustomerOption {
@@ -226,6 +233,35 @@ export function InvoiceGeneratorModal({
     );
   };
 
+  // Stock: the item box suggests stock items; a picked item is taken out of stock on save
+  const stockItems = useStockItems(userId, visible);
+  const stockById = new Map(stockItems.map((i) => [i.id, i]));
+
+  /** Typing in the item box: once the name differs from the picked stock item, it is a typed item again. */
+  const changeItemName = (id: string, value: string) => {
+    setItems((prev) =>
+      prev.map((item) => {
+        if (item.id !== id) return item;
+        const picked = item.itemId ? stockById.get(item.itemId) : undefined;
+        return picked && picked.name === value.trim()
+          ? { ...item, name: value }
+          : { ...item, name: value, itemId: undefined, unit: undefined };
+      })
+    );
+  };
+
+  const pickStockItem = (id: string, stockItem: StockItem) => {
+    const price = sellPriceFor(stockItem, pricesIncludeTax);
+    setItems((prev) =>
+      prev.map((item) =>
+        item.id === id
+          ? { ...item, name: stockItem.name, itemId: stockItem.id, unit: stockItem.unit, price: price ? String(price) : item.price }
+          : item
+      )
+    );
+    if (!taxPercent.trim() && Number(stockItem.gstRate) > 0) setTaxPercent(String(stockItem.gstRate));
+  };
+
   const { lines, subtotal, tax, taxRate, inclusive, discountVal, taxable, grandTotal } = calculateInvoice(
     items,
     taxPercent,
@@ -303,7 +339,11 @@ export function InvoiceGeneratorModal({
         }
       }
 
-      const lineItemsData = lines;
+      // Lines keep the stock item they were picked from (lines are made from the valid items, in order)
+      const lineItemsData = lines.map((line, index) => {
+        const source = validItems[index];
+        return source?.itemId ? { ...line, itemId: source.itemId, unit: source.unit } : line;
+      });
 
       const now = new Date();
       // DD/MM/YYYY input → Date (keeps the current time of day so same-day entries sort correctly)
@@ -317,7 +357,29 @@ export function InvoiceGeneratorModal({
 
       // Store in transactions collection
       if (userId && ledgerCustomerId) {
-        batch.set(doc(collection(db, 'transactions')), {
+        const txRef = doc(collection(db, 'transactions'));
+        // Items picked from stock go out of stock together with the invoice
+        stageStockLinesForRef(
+          batch,
+          userId,
+          {
+            collection: 'transactions',
+            id: txRef.id,
+            label: `Invoice ${invoiceNumber.trim()} · ${(billedCustomer?.name || customerName).trim()}`,
+            type: 'sale',
+            date: finalDate,
+          },
+          validItems
+            .filter((i) => i.itemId)
+            .map((i) => ({
+              itemId: i.itemId as string,
+              qty: -round3(parseFloat(i.quantity) || 0),
+              unitPrice: parseFloat(i.price) || 0,
+            })),
+          [],
+          stockById
+        );
+        batch.set(txRef, {
           customerId: ledgerCustomerId,
           userId,
           type: 'credit',
@@ -819,9 +881,31 @@ export function InvoiceGeneratorModal({
                   ]}
                   placeholder="Product / Item Name (e.g. Basmati Rice 25kg)"
                   value={item.name}
-                  onChangeText={(val) => updateItem(item.id, 'name', val)}
+                  onChangeText={(val) => changeItemName(item.id, val)}
                   placeholderTextColor="#999"
                 />
+                <StockItemSuggestions
+                  items={stockItems}
+                  typed={item.name}
+                  pickedId={item.itemId}
+                  onPick={(stockItem) => pickStockItem(item.id, stockItem)}
+                />
+                {(() => {
+                  const picked = item.itemId ? stockById.get(item.itemId) : undefined;
+                  if (!picked) return null;
+                  const qty = parseFloat(item.quantity) || 0;
+                  const left = Number(picked.stock) || 0;
+                  const short = !picked.isService && qty > left;
+                  return (
+                    <Text style={{ fontSize: 11.5, marginTop: -6, marginBottom: 8, color: short ? colors.danger : colors.secondary }}>
+                      {picked.isService
+                        ? '📦 Service (no stock)'
+                        : short
+                          ? `📦 Only ${formatQty(left, picked.unit)} in stock. You can still sell; it will show CHECK.`
+                          : `📦 In stock ${formatQty(left, picked.unit)} · ${formatQty(round3(left - qty), picked.unit)} left after this bill`}
+                    </Text>
+                  );
+                })()}
 
                 <View style={styles.row}>
                   <View style={{ flex: 1, marginRight: 8 }}>

@@ -93,6 +93,7 @@ const MAX_PDF_DATA_URL = 950000; // Firestore documents are limited to 1 MiB
 const SAVE_TIMEOUT_MS = 30000;
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+const round3 = (n) => Math.round((Number(n) || 0) * 1000) / 1000;
 
 function uid() {
   const user = auth.currentUser;
@@ -220,6 +221,81 @@ async function findLedgerEntries(invoiceId) {
 function describeInvoice(invoiceNo, items, billedToName = '') {
   const names = items.map((item) => String(item.name || '').trim()).filter(Boolean);
   return `Invoice ${invoiceNo}${billedToName ? ` · ${billedToName}` : ''}${names.length ? ` (${names.join(', ')})` : ''}`;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Stock (shared with the app's Stock screen)
+// ---------------------------------------------------------------------------------------------
+
+/** The user's stock items, for the item boxes (name, unit, what is left, selling price). */
+async function listStockItems() {
+  const snap = await getDocs(query(collection(db, 'stock_items'), where('userId', '==', uid())));
+  return snap.docs
+    .map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        name: String(data.name || '').trim(),
+        unit: data.unit || 'pcs',
+        stock: Number(data.stock) || 0,
+        sellPrice: Number(data.sellPrice) || 0,
+        priceIncludesGst: !!data.priceIncludesGst,
+        gstRate: Number.isFinite(Number(data.gstRate)) ? Number(data.gstRate) : 18,
+        isService: !!data.isService,
+      };
+    })
+    .filter((i) => i.name)
+    .sort((a, b) => a.name.localeCompare(b.name, 'en', { numeric: true, sensitivity: 'base' }));
+}
+
+/** Stock lines an invoice made earlier (replaced when it is edited, removed when it is deleted). */
+async function stockLinesForInvoice(invoiceId) {
+  const snap = await getDocs(
+    query(collection(db, 'stock_moves'), where('userId', '==', uid()), where('refId', '==', invoiceId))
+  );
+  return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+}
+
+/**
+ * Puts an invoice's stock lines into its batch: old lines out, new ones (items picked from stock
+ * go out of stock) in, each item's stock changed by the difference. Deleted items and services
+ * are skipped, so the invoice still saves. The app's stock sync confirms the figures.
+ */
+async function stageInvoiceStock(batch, invoiceId, label, date, items, oldMoves) {
+  const userId = uid();
+  const wanted = items.filter((item) => item.itemId && round3(item.qty) > 0);
+  if (!wanted.length && !oldMoves.length) return;
+  const stockSnap = await getDocs(query(collection(db, 'stock_items'), where('userId', '==', userId)));
+  const stockById = new Map(stockSnap.docs.map((d) => [d.id, d.data()]));
+  const now = new Date();
+  const change = new Map();
+  oldMoves.forEach((m) => {
+    batch.delete(doc(db, 'stock_moves', m.id));
+    change.set(m.itemId, round3((change.get(m.itemId) || 0) - (Number(m.qty) || 0)));
+  });
+  wanted.forEach((item) => {
+    const stockItem = stockById.get(item.itemId);
+    if (!stockItem || stockItem.isService) return;
+    const qty = -round3(item.qty);
+    batch.set(doc(collection(db, 'stock_moves')), {
+      userId,
+      itemId: item.itemId,
+      type: 'sale',
+      qty,
+      unitPrice: round2(item.rate),
+      refCollection: 'invoices',
+      refId: invoiceId,
+      refLabel: label,
+      date,
+      createdAt: now,
+    });
+    change.set(item.itemId, round3((change.get(item.itemId) || 0) + qty));
+  });
+  change.forEach((delta, itemId) => {
+    if (delta !== 0 && stockById.has(itemId)) {
+      batch.update(doc(db, 'stock_items', itemId), { stock: increment(delta), updatedAt: now });
+    }
+  });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -464,6 +540,7 @@ async function saveInvoice(invoice, { editingId = null, paidNow = false, pdf = n
         quantity: Number(item.qty) || 0,
         price: round2(item.rate),
         total: round2(item.amount),
+        ...(item.itemId ? { itemId: String(item.itemId) } : {}),
       })),
       subtotal: round2(invoice.amountBeforeTax),
       tax: round2(invoice.totalTax),
@@ -591,6 +668,8 @@ async function saveInvoice(invoice, { editingId = null, paidNow = false, pdf = n
       total: round2(item.total),
       basis: item.basis === 'amount' || item.basis === 'total' ? item.basis : 'rate', // box the price was typed in
       ...(Number(item.rateExact) > 0 ? { rateExact: Number(item.rateExact) } : {}),
+      // Picked from stock: this invoice took it out of stock
+      ...(item.itemId ? { itemId: String(item.itemId) } : {}),
     })),
     amountBeforeTax: round2(invoice.amountBeforeTax),
     discountType: invoice.discountType === 'percent' ? 'percent' : 'fixed',
@@ -612,6 +691,19 @@ async function saveInvoice(invoice, { editingId = null, paidNow = false, pdf = n
   };
   if (old) batch.update(invRef, invoiceData);
   else batch.set(invRef, { ...invoiceData, source: 'web', createdAt: now });
+
+  // ---- Stock: items picked from stock go out with the invoice ----
+  if (inLedger) {
+    const oldMoves = old ? await stockLinesForInvoice(invRef.id) : [];
+    await stageInvoiceStock(
+      batch,
+      invRef.id,
+      `Invoice ${invoiceNo} · ${String(invoice.customer.name || '').trim()}`,
+      txDate,
+      invoice.items,
+      oldMoves
+    );
+  }
 
   await confirmed(batch.commit());
   if (replacedAttachmentId && replacedAttachmentId !== attachmentId) deleteAttachmentLater(replacedAttachmentId);
@@ -637,6 +729,9 @@ async function deleteInvoice(invoiceId) {
   batch.delete(doc(db, 'invoices', invoiceId));
   if (credit) batch.delete(doc(db, 'transactions', credit.id));
   if (payment) batch.delete(doc(db, 'transactions', payment.id));
+  // Items this invoice took out of stock come back
+  const oldMoves = await stockLinesForInvoice(invoiceId);
+  if (oldMoves.length) await stageInvoiceStock(batch, invoiceId, '', new Date(), [], oldMoves);
 
   // The entries' own customer: a linked billing name's bills are in the main account
   const ledgerCustomerId = (credit && credit.customerId) || (payment && payment.customerId) || invoice.customerId;
@@ -857,6 +952,7 @@ window.InvoiceDB = {
   financialYear,
   parseInvoiceNo,
   listCustomers,
+  listStockItems,
   saveCustomer,
   getNextInvoiceNo,
   findInvoiceIdByNo,
