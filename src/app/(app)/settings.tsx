@@ -627,7 +627,7 @@ export default function SettingsScreen() {
       <View style={styles.spacing} />
 
       {/* Edit Business Profile Modal */}
-      <Modal visible={showProfileModal} transparent animationType="slide">
+      <Modal visible={showProfileModal} transparent animationType="slide" onRequestClose={() => setShowProfileModal(false)}>
         <View style={[styles.modalOverlay, { backgroundColor: colors.modalOverlay }]}>
           <View style={[styles.modalContent, { backgroundColor: colors.surface }]}>
             <Text style={[styles.modalTitle, { color: colors.text }]}>
@@ -754,7 +754,7 @@ export default function SettingsScreen() {
       </Modal>
 
       {/* Database Architecture & Storage Explainer Modal */}
-      <Modal visible={showDbInfoModal} transparent animationType="slide">
+      <Modal visible={showDbInfoModal} transparent animationType="slide" onRequestClose={() => setShowDbInfoModal(false)}>
         <View style={[styles.modalOverlay, { backgroundColor: colors.modalOverlay }]}>
           <View style={[styles.modalContent, { backgroundColor: colors.surface, maxHeight: '85%' }]}>
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>

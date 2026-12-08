@@ -1,6 +1,6 @@
 import { Text, TouchableOpacity, View } from 'react-native';
 import { useTheme } from '../../context/ThemeContext';
-import { formatQty, formatRupees, stockStatus, suggestStockItems, unitShort, type StockItem } from '../../utils/stock';
+import { formatStock, formatRupees, sellUnitLabel, stockStatus, suggestStockItems, unitShort, type StockItem } from '../../utils/stock';
 
 interface Props {
   items: StockItem[];
@@ -64,12 +64,12 @@ export function StockItemSuggestions({ items, typed, pickedId, onPick, priceKind
                       : colors.danger,
                 }}
               >
-                {item.isService ? 'Service' : `In stock ${formatQty(item.stock, item.unit)}`}
+                {item.isService ? 'Service' : `In stock ${formatStock(item.stock, item)}`}
               </Text>
             </View>
             {price ? (
               <Text style={{ fontSize: 12.5, fontWeight: '700', color: colors.text }}>
-                {formatRupees(price)}/{unitShort(item.unit)}
+                {formatRupees(price)}/{priceKind === 'buy' ? unitShort(item.unit) : sellUnitLabel(item)}
               </Text>
             ) : null}
           </TouchableOpacity>

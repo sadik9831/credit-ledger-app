@@ -46,10 +46,15 @@ export interface OpeningStock {
   date: Date;
 }
 
-/** New item, with its opening stock line when a count was typed. Returns the new item's id. */
-export function createStockItem(userId: string, fields: StockItemFields, opening?: OpeningStock | null): string {
+type Batch = ReturnType<typeof writeBatch>;
+
+/**
+ * New item, with its opening stock line when a count was typed. Returns the new item's id.
+ * With `inBatch` it is only added to that batch (saved with it).
+ */
+export function createStockItem(userId: string, fields: StockItemFields, opening?: OpeningStock | null, inBatch?: Batch): string {
   const now = new Date();
-  const batch = writeBatch(db);
+  const batch = inBatch ?? writeBatch(db);
   const itemRef = doc(collection(db, STOCK_ITEMS));
   const qty = opening && !fields.isService ? round3(opening.qty) : 0;
   const cost = opening?.unitCost && opening.unitCost > 0 ? round2(opening.unitCost) : undefined;
@@ -72,8 +77,83 @@ export function createStockItem(userId: string, fields: StockItemFields, opening
       createdAt: now,
     });
   }
-  saveInBackground(batch.commit(), 'item');
+  if (!inBatch) saveInBackground(batch.commit(), 'item');
   return itemRef.id;
+}
+
+/** Buying price per unit kept on a card: 4 decimals (₹3,500 a 26 L can = ₹134.6154 / L) */
+export const cardBuyPrice = (unitCost: number) => Math.round(unitCost * 10000) / 10000;
+
+/**
+ * The cards' buying price becomes the one on the latest bill (per their own unit, before GST),
+ * in the bill's batch. A card made with a wrong price (a misread bill) is put right this way.
+ */
+export function stageBuyPrices(
+  batch: Batch,
+  lines: { itemId: string; unitCost?: number }[],
+  itemsById: Map<string, Pick<StockItem, 'buyPrice' | 'isService'>>
+): void {
+  const now = new Date();
+  const latest = new Map<string, number>();
+  lines.forEach((l) => {
+    if (l.itemId && (l.unitCost ?? 0) > 0) latest.set(l.itemId, cardBuyPrice(l.unitCost as number));
+  });
+  latest.forEach((price, itemId) => {
+    const item = itemsById.get(itemId);
+    if (!item || item.isService || Math.abs((Number(item.buyPrice) || 0) - price) < 0.005) return;
+    batch.update(doc(db, STOCK_ITEMS, itemId), { buyPrice: price, updatedAt: now });
+  });
+}
+
+/** One item line of a bill put into stock without a vendor: in the item's own unit. */
+export interface BillStockIn {
+  item: StockItem;
+  qty: number;
+  unitCost: number;
+}
+
+/**
+ * Stock in from a bill (no vendor's account): a "Stock in" line per item, bought at the bill's
+ * price, the items' stock and average cost, and their buying price — all in one batch (with the
+ * new items, when `batch` already has them).
+ */
+export function stockInFromBill(userId: string, lines: BillStockIn[], bill: { billNo?: string; date: Date }, batch: Batch = writeBatch(db)): number {
+  const now = new Date();
+  const note = bill.billNo ? `Bill ${bill.billNo}` : 'From a bill';
+  // The same item twice on a bill: its stock and average cost run on
+  const running = new Map<string, StockItem>();
+  const added = new Map<string, number>();
+  let count = 0;
+  for (const line of lines) {
+    const qty = round3(line.qty);
+    if (!(qty > 0) || line.item.isService) continue;
+    const item = running.get(line.item.id) ?? line.item;
+    const cost = line.unitCost > 0 ? round2(line.unitCost) : undefined;
+    batch.set(doc(collection(db, STOCK_MOVES)), {
+      ...cleanFields({ unitCost: cost, reason: 'Bought', note }),
+      userId,
+      itemId: item.id,
+      type: 'in',
+      qty,
+      date: bill.date,
+      createdAt: now,
+    });
+    running.set(item.id, { ...item, stock: (Number(item.stock) || 0) + qty, avgCost: cost ? nextAverageCost(item, qty, cost) : item.avgCost });
+    added.set(item.id, round3((added.get(item.id) ?? 0) + qty));
+    count += 1;
+  }
+  running.forEach((item, itemId) => {
+    const update: Record<string, any> = { stock: increment(added.get(itemId) ?? 0), updatedAt: now };
+    if (typeof item.avgCost === 'number') update.avgCost = item.avgCost;
+    batch.update(doc(db, STOCK_ITEMS, itemId), update);
+  });
+  stageBuyPrices(
+    batch,
+    lines.map((l) => ({ itemId: l.item.id, unitCost: l.unitCost })),
+    new Map(lines.map((l) => [l.item.id, l.item]))
+  );
+  saveInBackground(batch.commit(), 'stock entry');
+  return count;
 }
 
 /** Edits an item card (stock figures are never typed: they come from the lines). */

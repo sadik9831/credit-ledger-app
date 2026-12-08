@@ -43,7 +43,7 @@ import {
   parseDateInput,
   formatDateInputAsTyping,
 } from '../../utils/dateFilters';
-import { BillAttachment, pickBillPdfToRead } from '../../utils/billAttachment';
+import { BillAttachment } from '../../utils/billAttachment';
 import { stageTransactionAttachment, deleteAttachment } from '../../utils/attachments';
 import { saveInBackground, balanceEffect, previewPartyBalance } from '../../utils/offlineWrites';
 import { useIsOffline } from '../../utils/network';
@@ -61,28 +61,28 @@ import {
   BillAttachmentViewer,
 } from '../../components/BillAttachmentSection';
 import { useStockItems } from '../../hooks/useStockItems';
+import { useBackHandler } from '../../hooks/useBackHandler';
 import { StockLinesEditor } from '../../components/stock/StockLinesEditor';
 import {
   itemNameKey,
   parseNumber,
   purchaseBillFigures,
   round2,
-  unitChoices,
   type EditableStockLine,
   type StockItem,
 } from '../../utils/stock';
 import {
+  cardBuyPrice,
   createStockItem,
   getStockLinesForRef,
   rememberBillNames,
   removeStockLinesForRef,
+  stageBuyPrices,
   stageStockLinesForRef,
 } from '../../utils/stockWrites';
-import { groupPdfLines, parseBillText, unitChoiceForBill, type ParsedBill } from '../../utils/billPdf';
-import type { PdfTextResult } from '../../utils/pdfTextSource';
-import { PdfTextReader } from '../../components/stock/PdfTextReader';
+import { billLineForItem, billLineInItemUnit, type ParsedBill } from '../../utils/billPdf';
+import { BillReadButtons } from '../../components/stock/BillReadButtons';
 import { BillPdfModal, type BillPdfResult } from '../../components/stock/BillPdfModal';
-import { showMessage } from '../../utils/dialogs';
 
 interface Vendor {
   id: string;
@@ -152,6 +152,13 @@ export default function VendorsScreen() {
   const [vendors, setVendors] = useState<Vendor[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedVendor, setSelectedVendor] = useState<Vendor | null>(null);
+
+  // Phone back: an open vendor goes back to the list (then back to the previous screen)
+  useBackHandler(() => {
+    if (!selectedVendor) return false;
+    setSelectedVendor(null);
+    return true;
+  });
 
   // "Vendors" in the menu opens the list, not the vendor seen last (it opens this screen with a new ?list=<time>)
   const { list: listRequest } = useLocalSearchParams<{ list?: string }>();
@@ -234,38 +241,8 @@ export default function VendorsScreen() {
       );
   };
 
-  // ---- "Fill from the bill PDF": a PDF from the vendor's billing software is read on the phone ----
-  const [pdfToRead, setPdfToRead] = useState<string | null>(null);
-  const [parsedBill, setParsedBill] = useState<ParsedBill | null>(null);
-
-  const readBillPdf = async () => {
-    const picked = await pickBillPdfToRead();
-    if (!picked) return;
-    if (picked.attachment) setAttachedBill(picked.attachment);
-    setPdfToRead(picked.base64);
-  };
-
-  const onPdfText = ({ pages, error }: PdfTextResult) => {
-    setPdfToRead(null);
-    if (error || !pages) {
-      showMessage(
-        'Bill not read',
-        error === 'NO_PDFJS' || error === 'TIMEOUT'
-          ? 'Reading a PDF needs the internet. Check the connection and try again.'
-          : 'This PDF could not be opened. Type the bill details instead.'
-      );
-      return;
-    }
-    const bill = parseBillText(groupPdfLines(pages));
-    if (!bill.hasText) {
-      showMessage(
-        'No text in this PDF',
-        'This PDF is a scan or a photo, so it cannot be read. It is attached to the entry: type the bill details.'
-      );
-      return;
-    }
-    setParsedBill(bill);
-  };
+  // ---- "Fill from the bill": the vendor's bill (PDF, or a photo of it) is read on the phone ----
+  const [parsedBill, setParsedBill] = useState<{ bill: ParsedBill; fromPhoto: boolean } | null>(null);
 
   /** Fills the purchase entry with what was read (and checked) from the bill PDF. */
   const applyBillPdf = (result: BillPdfResult) => {
@@ -284,13 +261,12 @@ export default function VendorsScreen() {
       let item: StockItem | undefined = line.itemId ? stockById.get(line.itemId) : undefined;
       if (line.action === 'new' && line.newItem) {
         // New stock item: its buying price per its own unit (a hose bought in metres, sold in feet)
-        const unitChoice = unitChoiceForBill(line.billUnit, line.newItem);
-        const factor = unitChoices(line.newItem).find((c) => c.id === unitChoice)?.factor ?? 1;
+        const inItemUnit = billLineInItemUnit({ qty: line.qty, unit: line.billUnit, rate: line.rate, alt: line.alt }, line.newItem);
         const fields = {
           ...line.newItem,
           isService: false,
           priceIncludesGst: false,
-          buyPrice: round2(line.rate / factor),
+          buyPrice: cardBuyPrice(inItemUnit.unitCost),
           billNames: [line.billName],
           source: 'bill-pdf',
         };
@@ -301,12 +277,16 @@ export default function VendorsScreen() {
           remember.push({ itemId: item.id, billName: line.billName });
         }
       }
+      // As the stock item counts it: by kg / m when it is counted so (180 kg at ₹150), else as billed
+      const asCounted = item
+        ? billLineForItem({ qty: line.qty, unit: line.billUnit, rate: line.rate, alt: line.alt }, item)
+        : { qty: line.qty, rate: line.rate, unitChoice: '' };
       return {
         key: `pdf${Date.now()}-${index}`,
         itemId: item?.id ?? '',
-        qty: String(line.qty),
-        rate: String(round2(line.rate)),
-        unitChoice: item ? unitChoiceForBill(line.billUnit, item) : '',
+        qty: String(asCounted.qty),
+        rate: String(round2(asCounted.rate)),
+        unitChoice: asCounted.unitChoice,
       };
     });
     rememberBillNames(remember);
@@ -589,6 +569,8 @@ export default function VendorsScreen() {
           oldMoves,
           stockById
         );
+        // The items' buying price is the one on this bill
+        if (usingBillItems) stageBuyPrices(batch, billFigures.lines.map((f) => ({ itemId: f.line.itemId, unitCost: f.rate })), stockById);
       }
 
       if (editingTransactionId) {
@@ -1539,7 +1521,7 @@ export default function VendorsScreen() {
         </Modal>
 
         {/* Edit Vendor Details Modal */}
-        <Modal visible={showEditVendorModal} transparent animationType="slide">
+        <Modal visible={showEditVendorModal} transparent animationType="slide" onRequestClose={() => setShowEditVendorModal(false)}>
           <KeyboardAvoidingView
             behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
             style={[styles.modalOverlay, { backgroundColor: colors.modalOverlay }]}
@@ -1658,28 +1640,21 @@ export default function VendorsScreen() {
                   </TouchableOpacity>
                 </View>
 
-                {/* Fill the purchase from the vendor's bill PDF (made by their billing software) */}
+                {/* Fill the purchase from the vendor's bill: a PDF from their billing software, or a photo */}
                 {transactionData.type === 'debit' && (
-                  <TouchableOpacity
-                    style={[
-                      styles.input,
-                      { borderStyle: 'dashed', borderColor: colors.primary, backgroundColor: colors.primarySoft, opacity: pdfToRead ? 0.6 : 1 },
-                    ]}
-                    onPress={readBillPdf}
-                    disabled={!!pdfToRead}
-                  >
-                    <Text style={{ fontSize: 14, fontWeight: '700', color: colors.primary }}>
-                      {pdfToRead ? '⏳ Reading the bill…' : '📄 Fill from the bill PDF'}
-                    </Text>
-                    <Text style={{ fontSize: 11, color: colors.textSecondary, marginTop: 2 }}>
-                      {"A PDF from the vendor's billing software: bill no, date, items and GST are filled in."}
-                    </Text>
-                  </TouchableOpacity>
+                  <>
+                    <Text style={{ fontSize: 13, fontWeight: '700', color: colors.text, marginBottom: 6 }}>Fill from the bill</Text>
+                    <BillReadButtons
+                      onRead={(bill, from) => setParsedBill({ bill, fromPhoto: from === 'photo' })}
+                      onAttachment={setAttachedBill}
+                      hint="Bill no, date, items and GST are filled in. A PDF from the vendor's billing software reads best."
+                    />
+                  </>
                 )}
-                {pdfToRead ? <PdfTextReader base64={pdfToRead} onDone={onPdfText} /> : null}
                 {parsedBill && selectedVendor ? (
                   <BillPdfModal
-                    bill={parsedBill}
+                    bill={parsedBill.bill}
+                    fromPhoto={parsedBill.fromPhoto}
                     stockItems={stockItems}
                     vendorName={selectedVendor.name}
                     vendorItemBills={vendorItemBills}
@@ -1976,7 +1951,7 @@ export default function VendorsScreen() {
       </View>
 
       {/* Add Vendor Modal */}
-      <Modal visible={showAddModal} transparent animationType="slide">
+      <Modal visible={showAddModal} transparent animationType="slide" onRequestClose={() => setShowAddModal(false)}>
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
           style={[styles.modalOverlay, { backgroundColor: colors.modalOverlay }]}
@@ -2032,7 +2007,7 @@ export default function VendorsScreen() {
       </Modal>
 
       {/* Edit Vendor Modal in Directory view */}
-      <Modal visible={showEditVendorModal} transparent animationType="slide">
+      <Modal visible={showEditVendorModal} transparent animationType="slide" onRequestClose={() => setShowEditVendorModal(false)}>
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
           style={[styles.modalOverlay, { backgroundColor: colors.modalOverlay }]}

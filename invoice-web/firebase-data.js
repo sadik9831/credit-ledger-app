@@ -242,6 +242,13 @@ async function listStockItems() {
         stock: Number(data.stock) || 0,
         sellPrice: Number(data.sellPrice) || 0,
         priceIncludesGst: !!data.priceIncludesGst,
+        // Pack (1 Can = 26 L); sellInPack: billed by the pack, sellPrice is per pack
+        packName: String(data.buyUnit || '').trim(),
+        packQty: Number(data.buyUnitQty) || 0,
+        sellInPack: data.sellUnit === 'pack',
+        brand: data.brand || '',
+        size: data.size || '',
+        partNo: data.partNo || '',
         gstRate: Number.isFinite(Number(data.gstRate)) ? Number(data.gstRate) : 18,
         isService: !!data.isService,
       };
@@ -278,13 +285,15 @@ async function stageInvoiceStock(batch, invoiceId, label, date, items, oldMoves)
   wanted.forEach((item) => {
     const stockItem = stockById.get(item.itemId);
     if (!stockItem || stockItem.isService) return;
-    const qty = -round3(item.qty);
+    // A pack (1 Can) takes its quantity out of stock (26 L)
+    const perUnit = Number(item.perUnit) > 0 ? Number(item.perUnit) : 1;
+    const qty = -round3(item.qty * perUnit);
     batch.set(doc(collection(db, 'stock_moves')), {
       userId,
       itemId: item.itemId,
       type: 'sale',
       qty,
-      unitPrice: round2(item.rate),
+      unitPrice: round2(item.rate / perUnit),
       refCollection: 'invoices',
       refId: invoiceId,
       refLabel: label,
@@ -543,6 +552,7 @@ async function saveInvoice(invoice, { editingId = null, paidNow = false, pdf = n
         price: round2(item.rate),
         total: round2(item.amount),
         ...(item.itemId ? { itemId: String(item.itemId) } : {}),
+        ...(item.unitLabel && Number(item.perUnit) > 0 ? { unitLabel: String(item.unitLabel), perUnit: Number(item.perUnit) } : {}),
       })),
       subtotal: round2(invoice.amountBeforeTax),
       tax: round2(invoice.totalTax),
@@ -677,6 +687,8 @@ async function saveInvoice(invoice, { editingId = null, paidNow = false, pdf = n
       ...(Number(item.rateExact) > 0 ? { rateExact: Number(item.rateExact) } : {}),
       // Picked from stock: this invoice took it out of stock
       ...(item.itemId ? { itemId: String(item.itemId) } : {}),
+      // Billed by the pack: "1 Can" (26 L each)
+      ...(item.unitLabel && Number(item.perUnit) > 0 ? { unitLabel: String(item.unitLabel), perUnit: Number(item.perUnit) } : {}),
     })),
     amountBeforeTax: round2(invoice.amountBeforeTax),
     discountType: invoice.discountType === 'percent' ? 'percent' : 'fixed',

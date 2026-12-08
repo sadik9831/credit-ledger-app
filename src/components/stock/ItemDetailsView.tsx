@@ -6,14 +6,23 @@ import { useTheme } from '../../context/ThemeContext';
 import { formatDate } from '../../utils/dateFilters';
 import {
   MOVE_LABELS,
+  SALE_PACKS,
   STOCK_MOVES,
-  formatQty,
+  countPackOf,
+  formatStock,
   formatRupees,
   isBillLine,
   itemCost,
+  isLubricantGroup,
+  isWholePacks,
   movesWithBalance,
+  pricePerPack,
   stockStatus,
   unitShort,
+  packOf,
+  packSizeText,
+  sellPack,
+  sellUnitLabel,
   type StockItem,
   type StockMove,
 } from '../../utils/stock';
@@ -56,6 +65,13 @@ export function ItemDetailsView({ item, userId, onBack, onEdit }: Props) {
   }, [userId, item.id]);
 
   const unit = unitShort(item.unit);
+  // Oils / greases sold by the can / bucket are counted and priced per can / bucket
+  const countPack = countPackOf(item);
+  const countUnit = countPack?.label ?? unit;
+  /** A buying / selling price per litre, per the can when the item is counted in cans */
+  const perCount = (perUnit: number) => (countPack ? pricePerPack(perUnit, countPack.qty) : perUnit);
+  // An oil / grease still counted in litres / kg (no can / bucket size yet): how to count it in cans
+  const packToSet = !countPack && !item.isService && isLubricantGroup(item.group) ? SALE_PACKS.find((p) => p.unit === item.unit) : undefined;
   const status = stockStatus(item);
   const stock = Number(item.stock) || 0;
   const cost = itemCost(item);
@@ -64,7 +80,7 @@ export function ItemDetailsView({ item, userId, onBack, onEdit }: Props) {
     status === 'check' || status === 'low' ? colors.danger : status === 'out' ? colors.textSecondary : colors.text;
 
   const askDelete = (m: StockMove) => {
-    const what = `${MOVE_LABELS[m.type] ?? 'Line'} ${formatQty(m.qty, item.unit, { sign: true })} on ${formatDate(m.date)}`;
+    const what = `${MOVE_LABELS[m.type] ?? 'Line'} ${formatStock(m.qty, item, { sign: true })} on ${formatDate(m.date)}`;
     if (isBillLine(m)) {
       // The bill owns this line: editing or deleting the bill changes it
       showMessage(
@@ -128,22 +144,30 @@ export function ItemDetailsView({ item, userId, onBack, onEdit }: Props) {
                 <Text style={[styles.cardLabel, { color: colors.textSecondary }]}>In stock</Text>
                 <StatusPill status={status} />
               </View>
-              <Text style={[styles.big, { color: stockColor }]}>{formatQty(stock, item.unit)}</Text>
+              <Text style={[styles.big, { color: stockColor }]}>{formatStock(stock, item)}</Text>
               <Text style={[styles.meta, { color: colors.textSecondary }]}>
                 {[
                   item.rack && `Rack ${item.rack}`,
-                  item.minStock ? `Min ${formatQty(item.minStock, item.unit)}` : 'No minimum set',
-                  item.buyUnit && item.buyUnitQty ? `1 ${item.buyUnit} = ${formatQty(item.buyUnitQty, item.unit)}` : '',
+                  item.minStock ? `Min ${formatStock(item.minStock, item)}` : 'No minimum set',
+                  item.buyUnit && item.buyUnitQty ? `1 ${item.buyUnit} = ${packSizeText(item.buyUnitQty, item.unit)}` : '',
                 ]
                   .filter(Boolean)
                   .join(' · ')}
               </Text>
+              {packToSet ? (
+                <Text style={[styles.meta, { color: colors.accent }]}>
+                  {`To count it in ${packToSet.label.toLowerCase()}s: ✏️ Edit → Sold in "${packToSet.label}" → pick its size.`}
+                </Text>
+              ) : null}
               <View style={[styles.divider, { backgroundColor: colors.border }]} />
               {kv(
                 Number(item.avgCost) > 0 ? 'Average buying' : 'Buying price',
-                cost ? `${formatRupees(cost)} / ${unit}` : '—'
+                cost ? `${formatRupees(perCount(cost))} / ${countUnit}` : '—'
               )}
-              {kv('Selling', item.sellPrice ? `${formatRupees(item.sellPrice)} / ${unit}${priceNote}` : '—')}
+              {kv('Selling', item.sellPrice ? `${formatRupees(item.sellPrice)} / ${sellUnitLabel(item)}${priceNote}` : '—')}
+              {packOf(item)
+                ? kv('Pack', `1 ${packOf(item)!.label} = ${packSizeText(packOf(item)!.qty, item.unit)}${sellPack(item) ? ' · billed by the ' + packOf(item)!.label.toLowerCase() : ''}`)
+                : null}
               {kv('GST', `${item.gstRate ?? 18}%${item.hsn ? ` · HSN ${item.hsn}` : ''}`)}
               {kv('Stock value', cost ? formatRupees(Math.max(stock, 0) * cost) : '—', true)}
             </>
@@ -181,11 +205,15 @@ export function ItemDetailsView({ item, userId, onBack, onEdit }: Props) {
               <View style={[styles.list, { backgroundColor: colors.card, borderColor: colors.border }]}>
                 {history.map((m, index) => {
                   const qty = Number(m.qty) || 0;
+                  // A price per can on lines of whole cans; a loose litre line keeps its price per litre
+                  const byPack = isWholePacks(qty, item);
+                  const linePrice = (perUnit: number) =>
+                    byPack ? `${formatRupees(perCount(perUnit))} / ${countUnit}` : `${formatRupees(perUnit)}${countPack ? ` / ${unit}` : ''}`;
                   const details = [
                     formatDate(m.date),
                     m.refLabel,
                     m.reason && m.reason !== MOVE_LABELS[m.type] ? m.reason : '',
-                    m.unitCost ? `at ${formatRupees(m.unitCost)}` : m.unitPrice ? `sold at ${formatRupees(m.unitPrice)}` : '',
+                    m.unitCost ? `at ${linePrice(m.unitCost)}` : m.unitPrice ? `sold at ${linePrice(m.unitPrice)}` : '',
                     m.note,
                   ]
                     .filter(Boolean)
@@ -206,10 +234,10 @@ export function ItemDetailsView({ item, userId, onBack, onEdit }: Props) {
                       </View>
                       <View style={{ alignItems: 'flex-end' }}>
                         <Text style={[styles.rowQty, { color: qty >= 0 ? colors.secondary : colors.danger }]}>
-                          {formatQty(qty, item.unit, { sign: true })}
+                          {formatStock(qty, item, { sign: true })}
                         </Text>
                         <Text style={[styles.rowMeta, { color: colors.textSecondary }]}>
-                          left {formatQty(m.balance, item.unit)}
+                          left {formatStock(m.balance, item)}
                         </Text>
                       </View>
                     </TouchableOpacity>

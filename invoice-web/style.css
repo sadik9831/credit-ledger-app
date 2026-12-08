@@ -991,6 +991,82 @@ body {
     color: #d9342b;
   }
 
+  /* Stock items under an item name box: a solid white list (the phone's own list was see-through) */
+  .stock-suggest {
+    display: none;
+    margin-top: 4px;
+    background: #fff;
+    border: 1.5px solid #0e5e5a;
+    border-radius: 8px;
+    box-shadow: 0 4px 12px rgba(14, 94, 90, 0.18);
+    overflow: hidden;
+    position: relative;
+    z-index: 20;
+  }
+  .stock-suggest .stock-suggest-item {
+    display: block;
+    width: 100%;
+    margin: 0;
+    padding: 9px 11px;
+    text-align: left;
+    background: #fff;
+    border: none;
+    border-top: 1px solid #e3ecea;
+    border-radius: 0;
+    font: inherit;
+    cursor: pointer;
+  }
+  .stock-suggest .stock-suggest-item:first-child {
+    border-top: none;
+  }
+  .stock-suggest .stock-suggest-item:active,
+  .stock-suggest .stock-suggest-item:hover {
+    background: #eef6f5;
+  }
+  .stock-suggest-name {
+    display: block;
+    font-size: 14.5px;
+    font-weight: 600;
+    color: #17322f;
+  }
+  .stock-suggest-sub {
+    display: block;
+    margin-top: 1px;
+    font-size: 12px;
+    color: #13894f;
+  }
+
+  /* "Can" under the qty of a line billed by the pack; the switch to bill loose */
+  .qty-unit {
+    display: block;
+    margin-top: 3px;
+    font-size: 12px;
+    font-weight: 600;
+    color: #5e716f;
+  }
+  .qty-unit:empty {
+    display: none;
+  }
+  .unit-toggle {
+    display: none;
+    margin: 2px 0 0;
+    padding: 2px 0;
+    background: none;
+    border: none;
+    color: #0e5e5a;
+    font-size: 12px;
+    font-weight: 700;
+    text-decoration: underline;
+    cursor: pointer;
+  }
+
+  /* While the PDF is made: the qty with its pack ("1 Can") */
+  .qty-text-span {
+    display: block;
+    text-align: center;
+    white-space: nowrap;
+  }
+
   /* "This customer's prices include GST" above the items */
   .gst-included-row {
     display: flex;
@@ -1357,6 +1433,37 @@ body {
 
   body:not(.pdf-rendering) #customer-name {
     margin-top: 8px !important;
+  }
+
+  /* Billed To: a little smaller than the other boxes */
+  body:not(.pdf-rendering) .section .boxed-section {
+    padding: 11px 12px;
+  }
+  body:not(.pdf-rendering) .section .boxed-section h3 {
+    margin-bottom: 8px;
+    font-size: 15px;
+  }
+  body:not(.pdf-rendering) .section .boxed-section p {
+    margin: 0 0 6px !important;
+  }
+  body:not(.pdf-rendering) .section .boxed-section label {
+    font-size: 11px !important;
+    margin: 0 0 3px !important;
+  }
+  body:not(.pdf-rendering) .section .boxed-section input[type="text"],
+  body:not(.pdf-rendering) .section .boxed-section input[type="search"],
+  body:not(.pdf-rendering) .section .boxed-section select {
+    min-height: 36px;
+    padding: 6px 10px !important;
+    font-size: 14px !important;
+  }
+  body:not(.pdf-rendering) .section .boxed-section .customer-count {
+    font-size: 11px;
+    margin-bottom: 3px;
+  }
+  body:not(.pdf-rendering) .section .boxed-section div.pdf-hide > button {
+    padding: 6px 11px !important;
+    font-size: 12.5px !important;
   }
 
   /* Save Customer / Refresh List */

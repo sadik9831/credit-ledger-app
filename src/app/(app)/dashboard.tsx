@@ -626,7 +626,7 @@ export default function DashboardScreen() {
       <View style={styles.spacing} />
 
       {/* Quick Payment Add / Edit Modal */}
-      <Modal visible={showPaymentModal} transparent animationType="slide">
+      <Modal visible={showPaymentModal} transparent animationType="slide" onRequestClose={() => setShowPaymentModal(false)}>
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
           style={[styles.modalOverlay, { backgroundColor: colors.modalOverlay }]}

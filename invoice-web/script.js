@@ -365,9 +365,9 @@ function addItem(item) {
   const row = document.createElement('tr');
   row.innerHTML = `
   <td class="sno"></td>
-  <td><input type="text" list="stock-items" autocomplete="off" oninput="onItemNameInput(this)" onchange="recalculate(this)" /><span class="stock-note pdf-hide"></span></td>
+  <td><input type="text" autocomplete="off" oninput="onItemNameInput(this)" onfocus="showStockSuggestions(this)" onblur="hideStockSuggestionsSoon(this)" onchange="recalculate(this)" /><div class="stock-suggest pdf-hide"></div><span class="stock-note pdf-hide"></span><button type="button" class="unit-toggle pdf-hide" onclick="toggleRowPack(this)"></button></td>
   <td>18%</td>
-  <td><input type="number" value="1" min="0" step="any" onchange="recalculate(this)" /></td>
+  <td><input type="number" value="1" min="0" step="any" onchange="recalculate(this)" /><span class="qty-unit pdf-hide"></span></td>
   <td><input type="number" class="rate-input money-input" value="0" min="0" step="0.01" onchange="recalculate(this)" /></td>
   <td class="amount"><input type="number" class="amount-input money-input" value="0.00" min="0" step="0.01" onchange="recalculate(this)" /></td>
   <td class="cgst">0.00</td>
@@ -391,8 +391,13 @@ function addItem(item) {
     }
     if (Number(item.rateExact) > 0) row.dataset.rateExact = String(item.rateExact);
     if (item.itemId) row.dataset.itemId = String(item.itemId);
+    if (item.unitLabel && Number(item.perUnit) > 0) {
+      row.dataset.unitLabel = String(item.unitLabel);
+      row.dataset.perUnit = String(item.perUnit);
+    }
   }
   tbody.appendChild(row);
+  showQtyUnit(row);
   showStockNote(row);
   updateSerialNumbers();
   if (!item) recalculate();
@@ -400,7 +405,7 @@ function addItem(item) {
 
 // ============ STOCK ============
 
-/** Loads the stock items into the item boxes' suggestions (a <datalist>). */
+/** Loads the stock items for the item boxes' suggestions. */
 async function loadStockItems() {
   try {
     allStockItems = await DB().listStockItems();
@@ -408,26 +413,134 @@ async function loadStockItems() {
     console.warn('Stock items not loaded', error);
     allStockItems = [];
   }
-  let list = document.getElementById('stock-items');
-  if (!list) {
-    list = document.createElement('datalist');
-    list.id = 'stock-items';
-    document.body.appendChild(list);
-  }
-  list.innerHTML = '';
-  allStockItems.forEach((item) => {
-    const option = document.createElement('option');
-    option.value = item.name;
-    option.label = item.isService ? 'Service' : `In stock ${formatStockQty(item.stock, item.unit)}`;
-    list.appendChild(option);
-  });
   document.querySelectorAll('#item-body tr').forEach(showStockNote);
+}
+
+/** The item's pack (1 Can = 26 L), when it has one. */
+function packOfItem(item) {
+  return item && item.packName && item.packQty > 0 ? { label: item.packName, qty: item.packQty } : null;
+}
+
+/** How many of the item's own unit one typed qty is in this row (1 Can = 26 L → 26). */
+function rowPerUnit(row) {
+  return Number(row.dataset.perUnit) > 0 ? Number(row.dataset.perUnit) : 1;
+}
+
+/** "Can" under the qty box of a row billed by the pack. */
+function showQtyUnit(row) {
+  const span = row.querySelector('.qty-unit');
+  if (span) span.textContent = row.dataset.unitLabel || '';
+}
+
+/** Stock items whose name (or brand, size, part no.) has every typed word; names starting so first. */
+function stockMatches(typed) {
+  const words = String(typed || '').toLowerCase().replace(/''|[”“″]/g, '"').split(/\s+/).filter(Boolean);
+  if (!words.length) return [];
+  const starts = (item) => (item.name.toLowerCase().startsWith(words[0]) ? 0 : 1);
+  return allStockItems
+    .filter((item) => {
+      const text = `${item.name} ${item.brand || ''} ${item.size || ''} ${item.partNo || ''}`.toLowerCase().replace(/''|[”“″]/g, '"');
+      return words.every((w) => text.includes(w));
+    })
+    .sort((a, b) => starts(a) - starts(b) || a.name.localeCompare(b.name, 'en', { numeric: true, sensitivity: 'base' }))
+    .slice(0, 6);
+}
+
+/** The white list of stock items under an item name box (instead of the phone's see-through list). */
+function showStockSuggestions(input) {
+  const box = input.parentNode.querySelector('.stock-suggest');
+  if (!box) return;
+  const row = input.closest('tr');
+  const linked = row.dataset.itemId ? allStockItems.find((i) => i.id === row.dataset.itemId) : undefined;
+  const matches = linked && linked.name === input.value.trim() ? [] : stockMatches(input.value);
+  box.innerHTML = '';
+  matches.forEach((item) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'stock-suggest-item';
+    const name = document.createElement('span');
+    name.className = 'stock-suggest-name';
+    name.textContent = item.name;
+    const sub = document.createElement('span');
+    sub.className = 'stock-suggest-sub';
+    const pack = item.sellInPack ? packOfItem(item) : null;
+    const price = item.sellPrice > 0 ? ` · ₹${formatIndian(item.sellPrice).replace(/\.00$/, '')}/${pack ? pack.label : UNIT_SHORT[item.unit] || item.unit}` : '';
+    sub.textContent = (item.isService ? 'Service' : `In stock ${formatItemStock(item)}`) + price;
+    button.append(name, sub);
+    // Keep the box focused while tapping (so the list does not close before the tap)
+    button.addEventListener('mousedown', (event) => event.preventDefault());
+    button.addEventListener('click', () => pickStockSuggestion(input, item));
+    box.appendChild(button);
+  });
+  box.style.display = matches.length ? 'block' : 'none';
+}
+
+function hideStockSuggestionsSoon(input) {
+  setTimeout(() => {
+    const box = input.parentNode && input.parentNode.querySelector('.stock-suggest');
+    if (box) box.style.display = 'none';
+  }, 250);
+}
+
+/** A stock item tapped in the list: its name goes in the box, the row links to it. */
+function pickStockSuggestion(input, item) {
+  input.value = item.name;
+  onItemNameInput(input);
+  const box = input.parentNode.querySelector('.stock-suggest');
+  if (box) box.style.display = 'none';
+  recalculate(input);
+}
+
+/** Bill a row by the pack ("1 Can") or loose in the item's own unit (L); the rate follows. */
+function setRowPack(row, byPack) {
+  const item = row.dataset.itemId ? allStockItems.find((i) => i.id === row.dataset.itemId) : undefined;
+  const pack = packOfItem(item);
+  if (!pack || byPack === rowPerUnit(row) > 1) return;
+  const rateInput = row.children[4].children[0];
+  const current = parseFloat(row.dataset.rateExact || rateInput.value) || 0;
+  const wasAuto = row.dataset.autoRate && Math.abs(current - parseFloat(row.dataset.autoRate)) < 0.0001;
+  if (byPack) {
+    row.dataset.perUnit = String(pack.qty);
+    row.dataset.unitLabel = pack.label;
+  } else {
+    delete row.dataset.perUnit;
+    delete row.dataset.unitLabel;
+  }
+  showQtyUnit(row);
+  if (wasAuto && item.sellPrice > 0) {
+    fillStockRate(row, item);
+  } else if (current > 0) {
+    const rate = byPack ? current * pack.qty : current / pack.qty;
+    rateInput.value = (Math.round(rate * 100) / 100).toFixed(2);
+    row.dataset.basis = 'rate';
+    row.dataset.rateExact = String(rate);
+    recalculate();
+  }
+  showStockNote(row);
 }
 
 const UNIT_SHORT = { pcs: 'pcs', ft: 'ft', m: 'm', l: 'L', kg: 'kg', set: 'set', box: 'box' };
 function formatStockQty(n, unit) {
   const value = Math.round((Number(n) || 0) * 1000) / 1000;
   return `${value < 0 ? '−' : ''}${Math.abs(value).toLocaleString('en-IN', { maximumFractionDigits: 3 })} ${UNIT_SHORT[unit] || unit || 'pcs'}`;
+}
+
+/**
+ * An item's stock as the app counts it: oils / greases sold by the can / bucket in cans / buckets
+ * ("10 Can", "9 Can + 21 L" for an open can); other items in their unit ("37 ft").
+ */
+function formatItemStock(item) {
+  const countsInPacks = item.sellInPack && item.packName && item.packQty > 0 && (item.unit === 'l' || item.unit === 'kg');
+  if (!countsInPacks) return formatStockQty(item.stock, item.unit);
+  const value = Math.round((Number(item.stock) || 0) * 1000) / 1000;
+  const size = Math.abs(value);
+  const whole = Math.floor(Math.round((size / item.packQty) * 1000) / 1000 + 1e-9);
+  const rest = Math.max(0, Math.round((size - whole * item.packQty) * 1000) / 1000);
+  const parts = [];
+  if (whole > 0 || rest === 0) parts.push(`${whole.toLocaleString('en-IN')} ${item.packName}`);
+  if (rest > 0) parts.push(formatStockQty(rest, item.unit));
+  const text = parts.join(' + ');
+  return value < 0 ? (parts.length > 1 ? `−(${text})` : `−${text}`) : text;
 }
 
 const findStockItem = (name) => {
@@ -439,15 +552,19 @@ const findStockItem = (name) => {
  * Rate (before GST) for a stock item: its price, or — for a customer whose prices include GST,
  * and for an MRP item — the price with the GST taken out, so the Total is the price.
  */
-function stockRateFor(item) {
+function stockRateFor(item, row) {
   const gstInside = document.getElementById('gst-included').checked || item.priceIncludesGst;
-  return gstInside ? item.sellPrice / 1.18 : item.sellPrice;
+  // sellPrice is per pack for an item billed by the pack; the row may be by the pack or loose
+  const pack = packOfItem(item);
+  const perOwnUnit = item.sellInPack && pack ? item.sellPrice / pack.qty : item.sellPrice;
+  const price = perOwnUnit * (row ? rowPerUnit(row) : item.sellInPack && pack ? pack.qty : 1);
+  return gstInside ? price / 1.18 : price;
 }
 
 /** Puts a stock item's rate in a row (exact, so the Total comes out as the price). */
 function fillStockRate(row, item) {
   const rateInput = row.children[4].children[0];
-  const rate = stockRateFor(item);
+  const rate = stockRateFor(item, row);
   rateInput.value = (Math.round(rate * 100) / 100).toFixed(2);
   row.dataset.basis = 'rate';
   row.dataset.rateExact = String(rate);
@@ -485,14 +602,43 @@ function onItemNameInput(input) {
   if (item) {
     row.dataset.itemId = item.id;
     const rateInput = row.children[4].children[0];
+    if (wasLinked !== item.id) {
+      // Billed by the pack when the item is sold so ("1 Can"), else in its own unit
+      const pack = item.sellInPack ? packOfItem(item) : null;
+      if (pack) {
+        row.dataset.perUnit = String(pack.qty);
+        row.dataset.unitLabel = pack.label;
+      } else {
+        delete row.dataset.perUnit;
+        delete row.dataset.unitLabel;
+      }
+      showQtyUnit(row);
+    }
     // Picked just now and no price typed yet: the item's selling price (this website adds 18% GST)
     if (wasLinked !== item.id && !(parseFloat(rateInput.value) > 0) && item.sellPrice > 0) {
       fillStockRate(row, item);
     }
   } else {
+    // The item taken out of the box (name cleared, or no longer the picked stock item): its price goes too
+    const clearPrice = !input.value.trim() || !!wasLinked;
     delete row.dataset.itemId;
+    delete row.dataset.perUnit;
+    delete row.dataset.unitLabel;
+    showQtyUnit(row);
+    if (clearPrice) clearRowPrice(row);
   }
   showStockNote(row);
+  showStockSuggestions(input);
+}
+
+/** Empties a row's price boxes (Rate, Amount, Total). */
+function clearRowPrice(row) {
+  row.children[4].children[0].value = '0.00';
+  row.dataset.basis = 'rate';
+  delete row.dataset.rateExact;
+  delete row.dataset.autoRate;
+  delete row.dataset.entered;
+  recalculate();
 }
 
 /** "📦 In stock 37 ft" under a row's name box (not in the PDF). */
@@ -503,17 +649,43 @@ function showStockNote(row) {
   if (!item) {
     note.textContent = '';
     note.style.display = 'none';
+    showPackToggle(row, undefined);
     return;
   }
-  const qty = parseFloat(row.children[3].children[0].value) || 0;
+  // In the item's own unit (1 Can = 26 L)
+  const qty = (parseFloat(row.children[3].children[0].value) || 0) * rowPerUnit(row);
   const short = !item.isService && qty > item.stock && !isEditingMode;
   note.textContent = item.isService
     ? '📦 Service (no stock)'
     : short
-      ? `📦 Only ${formatStockQty(item.stock, item.unit)} in stock (you can still sell)`
-      : `📦 In stock ${formatStockQty(item.stock, item.unit)}`;
+      ? `📦 Only ${formatItemStock(item)} in stock (you can still sell)`
+      : `📦 In stock ${formatItemStock(item)}`;
   note.className = `stock-note pdf-hide${short ? ' short' : ''}`;
   note.style.display = 'block';
+  showPackToggle(row, item);
+}
+
+/** "Billed by the Can · bill in L" under an item with a pack (hidden for other items). */
+function showPackToggle(row, item) {
+  const toggle = row.querySelector('.unit-toggle');
+  if (!toggle) return;
+  const pack = item && !item.isService ? packOfItem(item) : null;
+  if (!pack) {
+    toggle.style.display = 'none';
+    return;
+  }
+  const own = UNIT_SHORT[item.unit] || item.unit;
+  const text = rowPerUnit(row) > 1
+    ? `Billed by the ${pack.label} (1 ${pack.label} = ${pack.qty} ${own}) · bill in ${own}`
+    : `Billed in ${own} · bill by the ${pack.label}`;
+  if (toggle.textContent !== text) toggle.textContent = text;
+  toggle.style.display = 'block';
+}
+
+/** The switch under a row: by the pack ↔ loose. */
+function toggleRowPack(button) {
+  const row = button.closest('tr');
+  setRowPack(row, !(rowPerUnit(row) > 1));
 }
 
 /** "+ Add Item" under the item cards: adds a card and puts the cursor in its name box. */
@@ -979,6 +1151,9 @@ function collectItems() {
       rateExact: row.dataset.rateExact ? parseFloat(row.dataset.rateExact) : undefined,
       // picked from stock: saving takes it out of stock
       itemId: row.dataset.itemId || undefined,
+      // billed by the pack: "1 Can" (each one is perUnit of the item's unit)
+      unitLabel: row.dataset.unitLabel || undefined,
+      perUnit: row.dataset.perUnit ? Number(row.dataset.perUnit) : undefined,
     });
   });
   return items;
@@ -1106,8 +1281,18 @@ async function renderInvoicePdf(customerName, fileName) {
     }
   });
 
-  // Rate / Amount / Total boxes print with Indian commas
+  // Rate / Amount / Total boxes print with Indian commas; the qty with its pack ("1 Can")
   const moneyReplacements = [];
+  document.querySelectorAll('#item-body tr').forEach((row) => {
+    const input = row.children[3] && row.children[3].querySelector('input');
+    if (!input) return;
+    const span = document.createElement('span');
+    span.className = 'qty-text-span';
+    span.textContent = `${input.value}${row.dataset.unitLabel ? ` ${row.dataset.unitLabel}` : ''}`;
+    input.parentNode.appendChild(span);
+    input.style.display = 'none';
+    moneyReplacements.push({ input, span });
+  });
   document.querySelectorAll('#item-body input.money-input').forEach((input) => {
     const span = document.createElement('span');
     span.className = 'money-text-span';

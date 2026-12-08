@@ -14,13 +14,16 @@ import { useTheme } from '../../context/ThemeContext';
 import { formatDateInputAsTyping, formatDateToDMY, parseDateInput } from '../../utils/dateFilters';
 import {
   MOVE_REASONS,
+  countPackOf,
   defaultBuyChoice,
-  formatQty,
+  formatStock,
   formatRupees,
   gstRateOf,
   parseNumber,
+  pricePerPack,
   round2,
   round3,
+  saleUnitChoices,
   unitChoiceLabel,
   unitChoices,
   unitShort,
@@ -54,12 +57,15 @@ const TITLES: Record<MoveKind, string> = {
 export function StockMoveModal({ visible, kind, item, onClose, onSubmit }: Props) {
   const { colors } = useTheme();
   const unit = unitShort(item.unit);
+  // An oil / grease sold by the can / bucket is counted in cans / buckets (loose litres can be typed too)
+  const countPack = countPackOf(item);
   // Stock in can be typed in metres (an item sold in feet) or in its buying unit (rolls)
-  const choices = kind === 'in' ? unitChoices(item) : unitChoices(undefined).map((c) => ({ ...c, label: unit }));
+  const choices =
+    kind === 'in' ? unitChoices(item) : countPack ? saleUnitChoices(item) : unitChoices(undefined).map((c) => ({ ...c, label: unit }));
   const factorOf = (id: string) => choices.find((c) => c.id === id)?.factor ?? 1;
 
   const blank = () => {
-    const unitChoice = kind === 'in' ? defaultBuyChoice(item) : '';
+    const unitChoice = kind === 'in' ? defaultBuyChoice(item) : countPack ? 'buy' : '';
     const buyPrice = Number(item.buyPrice) || 0;
     return {
     qty: '',
@@ -84,13 +90,13 @@ export function StockMoveModal({ visible, kind, item, onClose, onSubmit }: Props
   const stock = round3(Number(item.stock) || 0);
   const typed = parseNumber(form.qty);
   const choice = choices.find((c) => c.id === form.unitChoice) ?? choices[0];
-  const factor = kind === 'in' ? choice.factor : 1;
-  const typedUnit = kind === 'in' ? choice.label : unit;
+  const factor = choice.factor;
+  const typedUnit = choice.label;
   // Change in stock, in the item's unit
   const change = !(typed >= 0)
     ? NaN
     : kind === 'adjust'
-      ? round3(typed - stock)
+      ? round3(typed * factor - stock)
       : round3(typed * factor * (kind === 'out' ? -1 : 1));
   const priceTyped = parseNumber(form.price);
   const unitCost =
@@ -113,7 +119,7 @@ export function StockMoveModal({ visible, kind, item, onClose, onSubmit }: Props
       return;
     }
     if (kind === 'adjust' && change === 0) {
-      showMessage('Nothing to change', `The app already shows ${formatQty(stock, item.unit)}.`);
+      showMessage('Nothing to change', `The app already shows ${formatStock(stock, item)}.`);
       return;
     }
     if (form.price.trim() && !(priceTyped >= 0)) {
@@ -164,10 +170,10 @@ export function StockMoveModal({ visible, kind, item, onClose, onSubmit }: Props
           <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
             <Text style={[s.modalTitle, { color: colors.text }]}>{TITLES[kind]}</Text>
             <Text style={[s.modalSubtitle, { color: colors.textSecondary }]}>
-              {item.name} · now {formatQty(stock, item.unit)}
+              {item.name} · now {formatStock(stock, item)}
             </Text>
 
-            {kind === 'in' && choices.length > 1 && (
+            {choices.length > 1 && (
               <View style={s.chips}>
                 {choices.map((c) => chip(unitChoiceLabel(c, item), c.id === choice.id, () => changeUnit(c.id)))}
               </View>
@@ -176,7 +182,7 @@ export function StockMoveModal({ visible, kind, item, onClose, onSubmit }: Props
             <View style={s.row}>
               <View style={s.col}>
                 <Text style={[s.label, { color: colors.textSecondary }]}>
-                  {kind === 'adjust' ? `You counted (${unit})` : `How many (${typedUnit})`}
+                  {kind === 'adjust' ? `You counted (${typedUnit})` : `How many (${typedUnit})`}
                 </Text>
                 <TextInput
                   style={inputStyle}
@@ -223,10 +229,12 @@ export function StockMoveModal({ visible, kind, item, onClose, onSubmit }: Props
                 <Text style={[s.noteText, { color: colors.text }]}>
                   {kind === 'adjust' ? 'Difference ' : 'Change '}
                   <Text style={{ fontWeight: '700', color: change > 0 ? colors.secondary : colors.danger }}>
-                    {formatQty(change, item.unit, { sign: true })}
+                    {formatStock(change, item, { sign: true })}
                   </Text>
-                  {`  →  stock ${formatQty(after, item.unit)}`}
-                  {unitCost ? `\nBuying price ${formatRupees(unitCost)} per ${unit} before GST` : ''}
+                  {`  →  stock ${formatStock(after, item)}`}
+                  {unitCost
+                    ? `\nBuying price ${countPack ? `${formatRupees(pricePerPack(unitCost, countPack.qty))} per ${countPack.label}` : `${formatRupees(unitCost)} per ${unit}`} before GST`
+                    : ''}
                   {after < 0 ? '\nStock will go below zero and show CHECK until you count it.' : ''}
                 </Text>
               </View>

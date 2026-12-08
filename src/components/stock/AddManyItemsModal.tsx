@@ -4,6 +4,8 @@ import { useTheme } from '../../context/ThemeContext';
 import {
   DEFAULT_GST_RATE,
   FT_PER_M,
+  groupPackKind,
+  lubricantPack,
   HOSE_BRAND,
   HOSE_GROUP,
   OTHERS_GROUP,
@@ -14,6 +16,7 @@ import {
   parseItemLines,
   parseNumber,
   round2,
+  unitShort,
   withoutGst,
   type StockUnit,
 } from '../../utils/stock';
@@ -37,13 +40,30 @@ export function AddManyItemsModal({ existingNames, onClose, onAdd }: Props) {
   // How the cp (buying price) is typed: with GST included, and per metre for items sold in feet
   const [cpHasGst, setCpHasGst] = useState(false);
   const [cpPerM, setCpPerM] = useState(false);
+  // Oils / greases: the can (bucket) size for all of them (a name saying "26 L" keeps its own size)
+  const [canSize, setCanSize] = useState('');
 
   const { items, duplicates } = parseItemLines(text, existingNames);
-  // Hoses: Global brand, counted in feet
+  // Hoses: Global brand, counted in feet; oils: counted in litres, sold by the can; greases: in
+  // kg, sold by the bucket
   const pickGroup = (g: string) => {
     const next = group === g ? '' : g;
     setGroup(next);
     if (next === HOSE_GROUP && unit === 'pcs') setUnit('ft');
+    // Hoses are bought in metres: cp per metre
+    if (next === HOSE_GROUP) setCpPerM(true);
+    const kind = groupPackKind(next);
+    if (kind && (unit === 'pcs' || unit === 'l' || unit === 'kg')) setUnit(kind.unit);
+    if (kind?.id !== groupPackKind(group)?.id) setCanSize('');
+  };
+  const packKind = groupPackKind(group);
+  /** The can / bucket a line is sold by: from its name ("… 26 L"), else the size chosen for all. */
+  const packFor = (name: string): { label: string; qty: number } | null => {
+    if (!packKind) return null;
+    const fromName = lubricantPack(name);
+    if (fromName && fromName.unit === unit) return { label: fromName.buyUnit, qty: fromName.buyUnitQty };
+    const size = parseNumber(canSize);
+    return size > 0 ? { label: packKind.label, qty: size } : null;
   };
   const inputStyle = [s.input, { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text }];
 
@@ -63,9 +83,9 @@ export function AddManyItemsModal({ existingNames, onClose, onAdd }: Props) {
   );
 
   const gstForCp = Number.isFinite(parseNumber(gst)) ? parseNumber(gst) : DEFAULT_GST_RATE;
-  /** The cp as saved on the item: per its own unit, before GST */
-  const cpToSave = (cp: number) => {
-    const perUnit = cpPerM && unit === 'ft' ? cp / FT_PER_M : cp;
+  /** The cp as saved on the item: per its own unit, before GST (an oil's cp is per can) */
+  const cpToSave = (cp: number, packQty = 1) => {
+    const perUnit = cpPerM && unit === 'ft' ? cp / FT_PER_M : cp / packQty;
     return round2(cpHasGst ? withoutGst(perUnit, gstForCp) : perUnit);
   };
   const hasCp = items.some((it) => it.buyPrice);
@@ -77,21 +97,26 @@ export function AddManyItemsModal({ existingNames, onClose, onAdd }: Props) {
     }
     const gstRate = parseNumber(gst);
     onAdd(
-      items.map(({ name, qty, buyPrice, sellPrice }) => ({
-        fields: {
-          ...(buyPrice ? { buyPrice: cpToSave(buyPrice) } : {}),
-          ...(sellPrice ? { sellPrice } : {}),
-          name,
-          group: group || OTHERS_GROUP,
-          isService: false,
-          ...(group === HOSE_GROUP ? { brand: HOSE_BRAND } : {}),
-          unit,
-          gstRate: Number.isFinite(gstRate) && gstRate >= 0 ? gstRate : DEFAULT_GST_RATE,
-          priceIncludesGst: false,
-          source: 'add-many',
-        },
-        openingQty: qty,
-      }))
+      items.map(({ name, qty, buyPrice, sellPrice }) => {
+        // An oil sold by the can: count and prices are per can, stock is in litres
+        const pack = packFor(name);
+        return {
+          fields: {
+            ...(buyPrice ? { buyPrice: cpToSave(buyPrice, pack?.qty) } : {}),
+            ...(sellPrice ? { sellPrice } : {}),
+            name,
+            group: group || OTHERS_GROUP,
+            isService: false,
+            ...(group === HOSE_GROUP ? { brand: HOSE_BRAND } : {}),
+            unit,
+            ...(pack ? { buyUnit: pack.label, buyUnitQty: pack.qty, sellUnit: 'pack' as const } : {}),
+            gstRate: Number.isFinite(gstRate) && gstRate >= 0 ? gstRate : DEFAULT_GST_RATE,
+            priceIncludesGst: false,
+            source: 'add-many',
+          },
+          openingQty: qty !== undefined && pack ? qty * pack.qty : qty,
+        };
+      })
     );
   };
 
@@ -127,6 +152,33 @@ export function AddManyItemsModal({ existingNames, onClose, onAdd }: Props) {
             {group === HOSE_GROUP ? (
               <Text style={[s.hint, { color: colors.textSecondary, marginTop: -4 }]}>{`Brand ${HOSE_BRAND} for all (change it on an item later).`}</Text>
             ) : null}
+            {packKind ? (
+              <>
+                <Text style={[s.label, { color: colors.textSecondary }]}>
+                  {`${packKind.label} size (count, cp and sp are per ${packKind.label.toLowerCase()})`}
+                </Text>
+                <View style={[s.row, { alignItems: 'center' }]}>
+                  <View style={[s.chips, { marginBottom: 0 }]}>
+                    {packKind.sizes.map((size) =>
+                      chip(`${size} ${unitShort(packKind.unit)}`, parseNumber(canSize) === size, () => setCanSize(String(size)))
+                    )}
+                  </View>
+                  <TextInput
+                    style={[...inputStyle, { marginBottom: 0, flex: 1 }]}
+                    keyboardType="decimal-pad"
+                    placeholder={`Other (${unitShort(packKind.unit)})`}
+                    placeholderTextColor="#999"
+                    value={packKind.sizes.includes(parseNumber(canSize)) ? '' : canSize}
+                    onChangeText={setCanSize}
+                  />
+                </View>
+                <Text style={[s.hint, { color: colors.textSecondary, marginTop: 4 }]}>
+                  {packKind.id === 'bucket'
+                    ? 'A name with its size ("Red grease 18 kg") keeps that size.'
+                    : 'A name with its size ("Servo 68 - 20 L") keeps that size.'}
+                </Text>
+              </>
+            ) : null}
 
             <Text style={[s.label, { color: colors.textSecondary }]}>Count and sell in</Text>
             <View style={s.chips}>{STOCK_UNITS.map((u) => chip(u.label, unit === u.id, () => setUnit(u.id)))}</View>
@@ -160,9 +212,14 @@ export function AddManyItemsModal({ existingNames, onClose, onAdd }: Props) {
                 {items.slice(0, 8).map((it) => (
                   <Text key={it.name} style={[s.noteText, { color: colors.textSecondary }]} numberOfLines={1}>
                     • {it.name}
-                    {it.qty !== undefined ? `  —  count ${formatQty(it.qty, unit)}` : ''}
-                    {it.buyPrice ? `  · cp ${formatRupees(cpToSave(it.buyPrice))}/${formatQty(1, unit).replace(/^1 /, '')}` : ''}
-                    {it.sellPrice ? `  · sp ${formatRupees(it.sellPrice)}` : ''}
+                    {(() => {
+                      const pack = packFor(it.name);
+                      const own = formatQty(1, unit).replace(/^1 /, '');
+                      if (!pack) {
+                        return `${it.qty !== undefined ? `  —  count ${formatQty(it.qty, unit)}` : ''}${it.buyPrice ? `  · cp ${formatRupees(cpToSave(it.buyPrice))}/${own}` : ''}${it.sellPrice ? `  · sp ${formatRupees(it.sellPrice)}` : ''}`;
+                      }
+                      return `  —  1 ${pack.label} = ${pack.qty} ${own}${it.qty !== undefined ? ` · count ${it.qty} ${pack.label} (${formatQty(it.qty * pack.qty, unit)})` : ''}${it.buyPrice ? ` · cp ${formatRupees(it.buyPrice)}/${pack.label}` : ''}${it.sellPrice ? ` · sp ${formatRupees(it.sellPrice)}/${pack.label}` : ''}`;
+                    })()}
                   </Text>
                 ))}
                 {items.length > 8 ? (

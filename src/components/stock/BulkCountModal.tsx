@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { useTheme } from '../../context/ThemeContext';
 import { formatDateInputAsTyping, formatDateToDMY, parseDateInput } from '../../utils/dateFilters';
-import { formatQty, parseNumber, round3, unitShort, type StockItem } from '../../utils/stock';
+import { countPackOf, countUnitLabel, formatStock, parseNumber, round3, type StockItem } from '../../utils/stock';
 import { showMessage } from '../../utils/dialogs';
 import { stockStyles as s } from './stockStyles';
 
@@ -18,6 +18,8 @@ interface Props {
  */
 export function BulkCountModal({ items, onClose, onSave }: Props) {
   const { colors } = useTheme();
+  /** A typed count in the item's own unit: oils / greases are typed in cans / buckets (9.5 = an open can) */
+  const countedOf = (item: StockItem, text: string) => round3(parseNumber(text) * (countPackOf(item)?.qty ?? 1));
   const [counts, setCounts] = useState<Record<string, string>>({});
   const [date, setDate] = useState(formatDateToDMY());
 
@@ -25,7 +27,7 @@ export function BulkCountModal({ items, onClose, onSave }: Props) {
     .map((item) => ({ item, text: (counts[item.id] ?? '').trim() }))
     .filter(({ text }) => text !== '');
   const bad = typed.find(({ text }) => !(parseNumber(text) >= 0));
-  const changes = typed.filter(({ item, text }) => round3(parseNumber(text)) !== round3(Number(item.stock) || 0));
+  const changes = typed.filter(({ item, text }) => countedOf(item, text) !== round3(Number(item.stock) || 0));
 
   const save = () => {
     if (bad) {
@@ -42,7 +44,7 @@ export function BulkCountModal({ items, onClose, onSave }: Props) {
       return;
     }
     onSave(
-      typed.map(({ item, text }) => ({ item, counted: parseNumber(text) })),
+      typed.map(({ item, text }) => ({ item, counted: countedOf(item, text) })),
       when
     );
   };
@@ -59,12 +61,15 @@ export function BulkCountModal({ items, onClose, onSave }: Props) {
           <Text style={[s.modalSubtitle, { color: colors.textSecondary }]}>
             Count what is on the shelf and type it. The app adds or takes away the difference and notes it as
             {' "Stock count" in the item history. Empty boxes are left as they are.'}
+            {items.some((item) => countPackOf(item))
+              ? ' Oils and greases are typed in cans / buckets (half a can: 0.5).'
+              : ''}
           </Text>
           <ScrollView style={{ flex: 1 }} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
             {items.map((item, index) => {
               const text = counts[item.id] ?? '';
               const n = parseNumber(text);
-              const diff = text.trim() && n >= 0 ? round3(n - (Number(item.stock) || 0)) : 0;
+              const diff = text.trim() && n >= 0 ? round3(countedOf(item, text) - (Number(item.stock) || 0)) : 0;
               return (
                 <View
                   key={item.id}
@@ -82,10 +87,10 @@ export function BulkCountModal({ items, onClose, onSave }: Props) {
                       {item.name}
                     </Text>
                     <Text style={{ fontSize: 11.5, color: colors.textSecondary, marginTop: 1 }}>
-                      App: {formatQty(item.stock, item.unit)}
+                      App: {formatStock(item.stock, item)}
                       {diff ? (
                         <Text style={{ color: diff > 0 ? colors.secondary : colors.danger, fontWeight: '700' }}>
-                          {`  ${formatQty(diff, item.unit, { sign: true })}`}
+                          {`  ${formatStock(diff, item, { sign: true })}`}
                         </Text>
                       ) : null}
                     </Text>
@@ -103,7 +108,7 @@ export function BulkCountModal({ items, onClose, onSave }: Props) {
                       borderColor: text.trim() ? colors.primary : colors.border,
                       color: colors.text,
                     }}
-                    placeholder={unitShort(item.unit)}
+                    placeholder={countUnitLabel(item)}
                     placeholderTextColor="#999"
                     keyboardType="decimal-pad"
                     value={text}

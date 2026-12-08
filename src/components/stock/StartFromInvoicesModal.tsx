@@ -8,7 +8,9 @@ import {
   DEFAULT_GST_RATE,
   HOSE_BRAND,
   HOSE_GROUP,
+  LUBRICANT_GROUPS,
   collectItemSuggestions,
+  lubricantPack,
   formatRupees,
   guessGroup,
   type ItemSuggestion,
@@ -122,18 +124,23 @@ export function StartFromInvoicesModal({ visible, userId, existingNames, onClose
   const toAdd = items.length + services.length;
 
   const add = () => {
-    const fields: StockItemFields[] = [...items, ...services].map((x) => ({
-      name: x.name,
-      isService: x.kind === 'service',
-      group: x.group,
-      ...(x.kind === 'item' && x.group === HOSE_GROUP ? { brand: HOSE_BRAND } : {}),
-      unit: 'pcs',
-      gstRate: x.gstRate ?? DEFAULT_GST_RATE,
-      sellPrice: x.lastSellRate,
-      buyPrice: x.kind === 'item' ? x.lastBuyRate : undefined,
-      priceIncludesGst: false,
-      source: 'old-invoices',
-    }));
+    const fields: StockItemFields[] = [...items, ...services].map((x) => {
+      // An oil whose name gives its can ("… 26 lit"): litres, sold by the can at the old can price
+      const pack = x.kind === 'item' && LUBRICANT_GROUPS.includes(x.group) ? lubricantPack(x.name) : null;
+      return {
+        name: x.name,
+        isService: x.kind === 'service',
+        group: x.group,
+        ...(x.kind === 'item' && x.group === HOSE_GROUP ? { brand: HOSE_BRAND } : {}),
+        unit: pack ? pack.unit : 'pcs',
+        ...(pack ? { buyUnit: pack.buyUnit, buyUnitQty: pack.buyUnitQty, sellUnit: 'pack' as const } : {}),
+        gstRate: x.gstRate ?? DEFAULT_GST_RATE,
+        sellPrice: x.lastSellRate,
+        buyPrice: x.kind === 'item' && x.lastBuyRate ? (pack ? Math.round((x.lastBuyRate / pack.buyUnitQty) * 100) / 100 : x.lastBuyRate) : undefined,
+        priceIncludesGst: false,
+        source: 'old-invoices',
+      };
+    });
     onAdd(fields);
   };
 

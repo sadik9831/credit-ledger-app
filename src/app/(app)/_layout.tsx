@@ -230,6 +230,8 @@ export default function AppLayout() {
   return (
     <View style={{ flex: 1, position: 'relative' }}>
       <Drawer
+        // Back goes to the screen seen before, one by one (not straight to the Dashboard)
+        backBehavior="history"
         screenOptions={{
           drawerType: 'slide',
           swipeEdgeWidth: 100,

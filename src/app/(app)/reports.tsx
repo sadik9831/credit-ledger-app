@@ -25,6 +25,7 @@ import { AuthContext } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
 import { useBusiness } from '../../context/BusinessContext';
 import { exportReportsPDF, exportCSV, exportExcel } from '../../utils/pdfExport';
+import { GstBillsCard } from '../../components/GstBillsCard';
 import { CUSTOMER_LEDGER } from '../../utils/ledgerSync';
 import { saveInBackground, previewPartyBalance } from '../../utils/offlineWrites';
 import {
@@ -486,6 +487,9 @@ export default function ReportsScreen() {
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
       <ScrollView style={styles.content} showsVerticalScrollIndicator={false}>
+        {/* GST bills of a month in one PDF (GST audit / return) */}
+        {user ? <GstBillsCard userId={user.uid} /> : null}
+
         {/* Top Control Bar: Search & Single Unified Export Button */}
         <View style={styles.topControlSection}>
           <TextInput
@@ -911,7 +915,7 @@ export default function ReportsScreen() {
       </ScrollView>
 
       {/* Unified Export Format Selection Modal */}
-      <Modal visible={showExportModal} transparent animationType="fade">
+      <Modal visible={showExportModal} transparent animationType="fade" onRequestClose={() => setShowExportModal(false)}>
         <View style={[styles.modalOverlay, { backgroundColor: colors.modalOverlay }]}>
           <View style={[styles.exportModalContent, { backgroundColor: colors.surface }]}>
             <Text style={[styles.modalTitle, { color: colors.text }]}>
@@ -980,7 +984,7 @@ export default function ReportsScreen() {
       </Modal>
 
       {/* Edit Quick Payment Modal */}
-      <Modal visible={!!selectedQuickPayment} transparent animationType="slide">
+      <Modal visible={!!selectedQuickPayment} transparent animationType="slide" onRequestClose={() => setSelectedQuickPayment(null)}>
         <View style={[styles.modalOverlay, { backgroundColor: colors.modalOverlay }]}>
           <View style={[styles.modalContent, { backgroundColor: colors.surface }]}>
             <Text style={[styles.modalTitle, { color: colors.text }]}>

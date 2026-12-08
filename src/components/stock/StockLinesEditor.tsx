@@ -4,10 +4,13 @@ import { useTheme } from '../../context/ThemeContext';
 import {
   defaultBuyChoice,
   formatQty,
+  formatStock,
   formatRupees,
   lineFigures,
   parseNumber,
   round2,
+  saleUnitChoices,
+  sellPack,
   sellPriceFor,
   suggestStockItems,
   unitChoiceLabel,
@@ -41,9 +44,13 @@ export function StockLinesEditor({ items, lines, onChange, mode, ratesIncludeGst
   const update = (key: string, patch: Partial<EditableStockLine>) =>
     onChange(lines.map((l) => (l.key === key ? { ...l, ...patch } : l)));
 
+  // Units a line can be typed in: purchases also in metres / rolls, sales in the item's unit or its pack
+  const choicesFor = (item?: StockItem) => (mode === 'purchase' ? unitChoices(item) : saleUnitChoices(item));
+
   const add = (item: StockItem) => {
-    // A purchase starts in the unit it is usually bought in (hoses: metres), at the last buying price
-    const unitChoice = mode === 'purchase' ? defaultBuyChoice(item) : '';
+    // A purchase starts in the unit it is usually bought in (hoses: metres), at the last buying price;
+    // a sale in the unit it is sold in (oil: by the can), at its selling price
+    const unitChoice = mode === 'purchase' ? defaultBuyChoice(item) : sellPack(item) ? 'buy' : '';
     const factor = unitChoices(item).find((c) => c.id === unitChoice)?.factor ?? 1;
     const gstFactor = mode === 'purchase' && ratesIncludeGst ? 1 + gstRate / 100 : 1;
     const price = mode === 'purchase' ? round2((Number(item.buyPrice) || 0) * factor * gstFactor) : sellPriceFor(item, true);
@@ -57,7 +64,7 @@ export function StockLinesEditor({ items, lines, onChange, mode, ratesIncludeGst
 
   /** Another unit for a line: the price follows (₹36.58 per ft → ₹120 per m). */
   const changeUnit = (line: EditableStockLine, item: StockItem | undefined, unitChoice: string) => {
-    const choices = unitChoices(item);
+    const choices = choicesFor(item);
     const from = choices.find((c) => c.id === (line.unitChoice || ''))?.factor ?? 1;
     const to = choices.find((c) => c.id === unitChoice)?.factor ?? 1;
     const rate = parseNumber(line.rate);
@@ -79,8 +86,8 @@ export function StockLinesEditor({ items, lines, onChange, mode, ratesIncludeGst
     <View>
       {lines.map((line) => {
         const item = byId.get(line.itemId);
-        const choices = mode === 'purchase' ? unitChoices(item) : [];
-        const choice = choices.find((c) => c.id === (line.unitChoice || '')) ?? unitChoices(item)[0];
+        const choices = choicesFor(item);
+        const choice = choices.find((c) => c.id === (line.unitChoice || '')) ?? choices[0];
         const shownUnit = choice.label;
         const figures = lineFigures(line, item);
         const left = Number(item?.stock) || 0;
@@ -95,7 +102,7 @@ export function StockLinesEditor({ items, lines, onChange, mode, ratesIncludeGst
                 <Text style={{ fontSize: 14, fontWeight: '700', color: colors.text }}>{item ? item.name : 'Item deleted'}</Text>
                 {item && !item.isService ? (
                   <Text style={{ fontSize: 11.5, color: short ? colors.danger : colors.textSecondary, marginTop: 1 }}>
-                    In stock {formatQty(left, item.unit)}
+                    In stock {formatStock(left, item)}
                     {short ? ' · less than this sale (it will show CHECK)' : ''}
                   </Text>
                 ) : item ? (

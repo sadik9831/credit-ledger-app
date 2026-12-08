@@ -32,7 +32,65 @@ export const unitShort = (unit?: string) => STOCK_UNITS.find((u) => u.id === uni
 export const HOSE_GROUP = 'Hose';
 export const OTHERS_GROUP = 'Others';
 /** The only groups (services are kept in Others: they are marked "Service" on the item itself) */
-export const STOCK_GROUPS = ['Lubricants', 'Spares', HOSE_GROUP, 'Fittings', OTHERS_GROUP];
+export const JCB_LUBRICANTS_GROUP = 'Jcb Lubricants';
+export const JCB_SPARES_GROUP = 'Jcb Spares';
+/** Greases: counted in kg, bought and sold by the bucket (5, 10, 18 kg) */
+export const GREASE_GROUP = 'Grease';
+export const STOCK_GROUPS = ['Lubricants', JCB_LUBRICANTS_GROUP, GREASE_GROUP, 'Spares', JCB_SPARES_GROUP, HOSE_GROUP, 'Fittings', OTHERS_GROUP];
+/** Oils and greases: counted in litres / kg, bought and sold by the can (20 L, 26 L) or bucket */
+export const LUBRICANT_GROUPS = ['Lubricants', JCB_LUBRICANTS_GROUP, GREASE_GROUP];
+export const isLubricantGroup = (group?: string) => LUBRICANT_GROUPS.includes(normalizeGroup(group));
+/** Can sizes offered with one tap (litres) */
+export const CAN_SIZES = [20, 26];
+/** Grease bucket sizes offered with one tap (kg) */
+export const BUCKET_SIZES = [5, 10, 18];
+
+/** A pack an item is sold by, with its sizes offered with one tap: Can (oil, L), Bucket (grease, kg). */
+export interface SalePackKind {
+  id: 'can' | 'bucket';
+  label: string;
+  unit: StockUnit;
+  sizes: number[];
+}
+export const SALE_PACKS: SalePackKind[] = [
+  { id: 'can', label: 'Can', unit: 'l', sizes: CAN_SIZES },
+  { id: 'bucket', label: 'Bucket', unit: 'kg', sizes: BUCKET_SIZES },
+];
+/** "Can" / "Bucket" → its kind; other packs (Roll, Box, Barrel) → undefined */
+export const salePackKind = (label?: string) => SALE_PACKS.find((p) => p.label.toLowerCase() === (label || '').trim().toLowerCase());
+/** The pack a group's items are sold by at first: grease by the bucket, oils by the can */
+export function groupPackKind(group?: string): SalePackKind | undefined {
+  const g = normalizeGroup(group);
+  if (g === GREASE_GROUP) return SALE_PACKS[1];
+  return LUBRICANT_GROUPS.includes(g) ? SALE_PACKS[0] : undefined;
+}
+
+/**
+ * A lubricant's pack from its name: "… 26 lit" → 1 Can = 26 L, "… 210 Lit" → 1 Barrel = 210 L,
+ * "… 18 kg" → 1 Bucket = 18 kg ("1 kg" → Tin). Null when the name has no size.
+ */
+export function lubricantPack(name: string): { unit: StockUnit; buyUnit: string; buyUnitQty: number } | null {
+  const n = (name || '').toLowerCase();
+  const litres = n.match(/(\d{1,3}(?:\.\d+)?)\s*(l|lt|ltr|ltrs|lit|lits|litre|litres|liter|liters)\b/);
+  if (litres && Number(litres[1]) > 0) {
+    const qty = Number(litres[1]);
+    return { unit: 'l', buyUnit: qty > 60 ? 'Barrel' : 'Can', buyUnitQty: qty };
+  }
+  const kg = n.match(/(\d{1,3}(?:\.\d+)?)\s*(kg|kgs|kilo|kilos)\b/);
+  if (kg && Number(kg[1]) > 0) return { unit: 'kg', buyUnit: Number(kg[1]) >= 5 ? 'Bucket' : 'Tin', buyUnitQty: Number(kg[1]) };
+  return null;
+}
+
+/**
+ * Card fields a new lubricant starts with: counted in litres (grease: kg), bought and sold by the
+ * can (grease: bucket); the size from the name when it says so, else it is chosen.
+ */
+export function lubricantDefaults(name: string, group?: string): Pick<StockItem, 'unit' | 'buyUnit' | 'buyUnitQty' | 'sellUnit'> {
+  const pack = lubricantPack(name);
+  if (pack) return { ...pack, sellUnit: 'pack' };
+  const kind = groupPackKind(group) ?? SALE_PACKS[0];
+  return { unit: kind.unit, buyUnit: kind.label, sellUnit: 'pack' };
+}
 /** Brand filled in for a hose when none is typed */
 export const HOSE_BRAND = 'Global';
 
@@ -75,9 +133,14 @@ export interface StockItem {
   size?: string;
   /** Unit it is counted and sold in */
   unit: StockUnit;
-  /** Unit it is bought in, e.g. "Roll" with buyUnitQty 50 (1 roll = 50 ft) */
+  /** Pack it is bought (and maybe sold) in, e.g. "Roll" with buyUnitQty 50 (1 roll = 50 ft), "Can" with 26 (L) */
   buyUnit?: string;
   buyUnitQty?: number;
+  /**
+   * 'pack' = sold by the pack (1 Can): bills show "1 Can", sellPrice is per pack, stock goes down by
+   * the pack's quantity (26 L). '' / missing = sold in the item's own unit.
+   */
+  sellUnit?: 'pack' | '';
   hsn?: string;
   gstRate?: number;
   /** Buying price per unit (last known) */
@@ -218,11 +281,100 @@ export function unitChoices(item?: Pick<StockItem, 'unit' | 'buyUnit' | 'buyUnit
 }
 
 /** Unit a purchase is typed in at first: hoses are sold in feet but bought in metres. */
-export const defaultBuyChoice = (item?: Pick<StockItem, 'unit'>) => (item?.unit === 'ft' ? 'm' : '');
+export const defaultBuyChoice = (item?: Pick<StockItem, 'unit' | 'buyUnit' | 'buyUnitQty' | 'sellUnit'>) =>
+  item?.unit === 'ft' ? 'm' : sellPack(item) ? 'buy' : '';
+
+/** The item's pack (1 Can = 26 L), when it has one. */
+export function packOf(item?: Pick<StockItem, 'buyUnit' | 'buyUnitQty'>): { label: string; qty: number } | null {
+  const label = (item?.buyUnit || '').trim();
+  const qty = Number(item?.buyUnitQty);
+  return label && qty > 0 ? { label, qty } : null;
+}
+
+/** The pack an item is sold by ("1 Can"), or null when it is sold in its own unit. */
+export function sellPack(item?: Pick<StockItem, 'buyUnit' | 'buyUnitQty' | 'sellUnit'>) {
+  return item?.sellUnit === 'pack' ? packOf(item) : null;
+}
+
+/** "Can" for an item sold by the can, else its own unit ("ft"). */
+export const sellUnitLabel = (item?: Pick<StockItem, 'unit' | 'buyUnit' | 'buyUnitQty' | 'sellUnit'>) =>
+  sellPack(item)?.label ?? unitShort(item?.unit);
+
+type PackFields = Pick<StockItem, 'unit' | 'buyUnit' | 'buyUnitQty' | 'sellUnit'>;
+
+/**
+ * Oils and greases sold by the can / bucket are counted in cans / buckets on screen ("10 Can").
+ * Their stock lines stay in litres / kg, so a loose sale (5 L) still comes off. Null for other items.
+ */
+export function countPackOf(item?: PackFields): { label: string; qty: number } | null {
+  return item?.unit === 'l' || item?.unit === 'kg' ? sellPack(item) : null;
+}
+
+/** The unit stock is counted in on screen: "Can", "Bucket", else the item's own unit ("ft"). */
+export const countUnitLabel = (item?: PackFields) => countPackOf(item)?.label ?? unitShort(item?.unit);
+
+/**
+ * Stock as it is counted (`n` is in the item's own unit): "10 Can", "9 Can + 21 L" (an open can),
+ * "21 L" (less than a can), "−1 Can"; items not counted in packs as before ("37 ft").
+ */
+export function formatStock(n: number | undefined, item?: PackFields, options: { sign?: boolean } = {}): string {
+  const pack = countPackOf(item);
+  if (!pack) return formatQty(n, item?.unit, options);
+  const value = round3(Number(n) || 0);
+  const size = abs3(value);
+  const whole = Math.floor(round3(size / pack.qty) + 1e-9);
+  const rest = Math.max(0, round3(size - whole * pack.qty));
+  const parts: string[] = [];
+  if (whole > 0 || rest === 0) parts.push(`${whole.toLocaleString('en-IN')} ${pack.label}`);
+  if (rest > 0) parts.push(formatQty(rest, item?.unit));
+  const text = parts.join(' + ');
+  if (value < 0) return parts.length > 1 ? `−(${text})` : `−${text}`;
+  return `${options.sign && value > 0 ? '+' : ''}${text}`;
+}
+const abs3 = (n: number) => round3(Math.abs(n));
+
+/** True when `n` (in the item's own unit) is a whole number of the packs it is counted in. */
+export function isWholePacks(n: number, item?: PackFields): boolean {
+  const pack = countPackOf(item);
+  if (!pack) return false;
+  const packs = Math.abs(Number(n) || 0) / pack.qty;
+  return Math.abs(packs - Math.round(packs)) < 0.0005;
+}
+
+/**
+ * A price per the item's own unit, per the pack it is counted in (₹161.5385 per L → ₹4,200 per
+ * Can). Prices saved on lines keep 2 decimals per litre, so a whole-rupee pack price is restored.
+ */
+export function pricePerPack(perUnit: number, packQty: number): number {
+  const value = (Number(perUnit) || 0) * packQty;
+  const rupees = Math.round(value);
+  return Math.abs(value - rupees) <= 0.005 * packQty + 1e-9 ? rupees : round2(value);
+}
+
+/** Units a sale (counter sale) can be typed in: the item's own unit, and its pack when it has one. */
+export function saleUnitChoices(item?: Pick<StockItem, 'unit' | 'buyUnit' | 'buyUnitQty'>): UnitChoice[] {
+  const choices: UnitChoice[] = [{ id: '', label: unitShort(item?.unit), factor: 1 }];
+  const pack = packOf(item);
+  if (pack) choices.push({ id: 'buy', label: pack.label, factor: pack.qty });
+  return choices;
+}
 
 /** "m", "ft", "Roll (50 ft)" */
 export function unitChoiceLabel(choice: UnitChoice, item?: Pick<StockItem, 'unit'>): string {
-  return choice.id === 'buy' ? `${choice.label} (${formatQty(choice.factor, item?.unit)})` : choice.label;
+  return choice.id === 'buy' ? `${choice.label} (${packSizeText(choice.factor, item?.unit)})` : choice.label;
+}
+
+/** Hose rolls are bought by length in metres */
+export const ROLL_METRES = [20, 50, 100];
+
+/** Size of a pack: "50 m" for a roll of a feet item (bought in metres), else "26 L", "50 ft". */
+export function packSizeText(qty: number, unit?: string): string {
+  if (unit === 'ft') {
+    // Only a roll typed in metres (20 m, 50 m, 12.5 m) shows in metres
+    const metres = Math.round(((Number(qty) || 0) / FT_PER_M) * 10) / 10;
+    if (Math.abs(metres * FT_PER_M - (Number(qty) || 0)) < 0.01) return `${metres} m`;
+  }
+  return formatQty(qty, unit);
 }
 
 /** How many of the item's own unit one typed unit is (1 roll = 50 ft → 50, 1 m = 3.28 ft). */
@@ -639,9 +791,12 @@ export function guessKind(name: string): { kind: SuggestionKind; reason?: string
 export function guessGroup(name: string, kind: SuggestionKind): string {
   if (kind === 'service') return OTHERS_GROUP;
   const n = name.toLowerCase();
+  // JCB parts and oils have their own groups
+  const jcb = /\bjcb\b/.test(n);
   // Bucket teeth and their adaptors are machine spares, not hose fittings
-  if (/\b(teeth|tooth|bucket)\b/.test(n)) return 'Spares';
-  if (/\b(oil|grease|lubricants?|servo|hydrol|coolant)\b/.test(n)) return 'Lubricants';
+  if (/\bgreases?\b/.test(n)) return jcb ? JCB_LUBRICANTS_GROUP : GREASE_GROUP;
+  if (/\b(teeth|tooth|bucket)\b/.test(n)) return jcb ? JCB_SPARES_GROUP : 'Spares';
+  if (/\b(oils?|lubricants?|servo|hydrol|coolant)\b/.test(n)) return jcb ? JCB_LUBRICANTS_GROUP : 'Lubricants';
   if (/\b(ferrules?|fittings?|nipples?|elbows?|unions?|connectors?|couplings?|jic|bsp|adapt[eo]rs?|edaptor)\b/.test(n)) return 'Fittings';
   if (HOSE_WORDS.test(n) || MADE_TO_LENGTH.test(n)) return HOSE_GROUP;
   if (
@@ -649,9 +804,9 @@ export function guessGroup(name: string, kind: SuggestionKind): string {
       n
     )
   ) {
-    return 'Spares';
+    return jcb ? JCB_SPARES_GROUP : 'Spares';
   }
-  return OTHERS_GROUP;
+  return jcb ? JCB_SPARES_GROUP : OTHERS_GROUP;
 }
 
 /**

@@ -277,6 +277,49 @@ export async function pickBillPdfToRead(): Promise<{ base64: string; attachment:
   }
 }
 
+/** A bill photo larger than this is not kept as it is (Firestore documents are limited to 1 MB) */
+export const MAX_PHOTO_DATA_LENGTH = 850000;
+
+/**
+ * A photo of a bill to read (camera or gallery), cropped to the bill: the picture for reading
+ * (sharp enough for the text), and the bill attachment for the entry when it is small enough to
+ * store (else the reader makes a smaller copy).
+ */
+export async function pickBillPhotoToRead(
+  source: 'camera' | 'gallery'
+): Promise<{ dataUrl: string; attachment: BillAttachment | null } | null> {
+  try {
+    if (source === 'camera') {
+      const { status } = await ImagePicker.requestCameraPermissionsAsync();
+      if (status !== 'granted') {
+        showMessage('Camera not allowed', 'Allow the camera for this app to take a photo of the bill.');
+        return null;
+      }
+    }
+    const options: ImagePicker.ImagePickerOptions = { mediaTypes: ['images'], allowsEditing: true, quality: 0.6, base64: true };
+    const result = source === 'camera' ? await ImagePicker.launchCameraAsync(options) : await ImagePicker.launchImageLibraryAsync(options);
+    if (result.canceled || !result.assets || result.assets.length === 0) return null;
+    const asset = result.assets[0];
+    const mimeType = asset.mimeType || 'image/jpeg';
+    const dataUrl = asset.base64 ? `data:${mimeType};base64,${asset.base64}` : await uriToDataUrl(asset.uri, mimeType);
+    const attachment: BillAttachment | null =
+      dataUrl.length <= MAX_PHOTO_DATA_LENGTH
+        ? { type: 'image', name: asset.fileName || 'Bill_Photo.jpg', data: dataUrl, mimeType, size: Math.round((dataUrl.length * 3) / 4) }
+        : null;
+    return { dataUrl, attachment };
+  } catch (error) {
+    console.error('Error picking bill photo:', error);
+    showMessage('Photo not opened', 'Could not open the photo. Please try again.');
+    return null;
+  }
+}
+
+/** A smaller copy of a bill photo (made by the reader) as the entry's bill attachment */
+export function billPhotoAttachment(dataUrl: string): BillAttachment | null {
+  if (!dataUrl.startsWith('data:image/') || dataUrl.length > MAX_PHOTO_DATA_LENGTH) return null;
+  return { type: 'image', name: 'Bill_Photo.jpg', data: dataUrl, mimeType: 'image/jpeg', size: Math.round((dataUrl.length * 3) / 4) };
+}
+
 /**
  * Shows a PDF bill for checking, without sending it anywhere.
  * Android: opens it in the phone's PDF viewer app; if none is installed, falls back to the system print

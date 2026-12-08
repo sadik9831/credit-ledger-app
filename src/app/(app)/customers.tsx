@@ -62,6 +62,7 @@ import { saveInBackground, balanceEffect, previewPartyBalance } from '../../util
 import { useIsOffline } from '../../utils/network';
 import { toTitleCase } from '../../utils/textFormatting';
 import { InvoiceGeneratorModal, type EditableInvoice } from '../../components/InvoiceGeneratorModal';
+import { useBackHandler } from '../../hooks/useBackHandler';
 import { BillAttachment } from '../../utils/billAttachment';
 import { stageTransactionAttachment, deleteAttachment } from '../../utils/attachments';
 import {
@@ -93,6 +94,9 @@ interface TransactionLineItem {
   total?: number;
   // Picked from stock (the invoice took it out of stock)
   itemId?: string;
+  // Billed by the pack: "1 Can"
+  unitLabel?: string;
+  perUnit?: number;
 }
 
 interface Transaction {
@@ -192,6 +196,13 @@ export default function CustomersScreen() {
       );
   };
   const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
+
+  // Phone back: an open customer goes back to the list (then back to the previous screen)
+  useBackHandler(() => {
+    if (!selectedCustomer) return false;
+    setSelectedCustomer(null);
+    return true;
+  });
 
   // The open customer's "prices include GST" follows the list (saving a GST invoice remembers it),
   // so the next invoice and the Edit window start the same way
@@ -1099,7 +1110,7 @@ export default function CustomersScreen() {
 
   // Shared Edit Customer modal (used by both the directory and the ledger detail views)
   const renderEditCustomerModal = () => (
-    <Modal visible={showEditCustomerModal} transparent animationType="slide">
+    <Modal visible={showEditCustomerModal} transparent animationType="slide" onRequestClose={() => setShowEditCustomerModal(false)}>
       <KeyboardAvoidingView
         behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
         style={[styles.modalOverlay, { backgroundColor: colors.modalOverlay }]}
@@ -2117,7 +2128,8 @@ export default function CustomersScreen() {
                                 </Text>
                               </View>
                               <Text style={[styles.itemQtyPriceText, { flex: 1.2, textAlign: 'center', color: colors.textSecondary }]}>
-                                {qty} × ₹{price.toLocaleString('en-IN')}
+                                {qty}
+                                {it.unitLabel && Number(it.perUnit) > 0 ? ` ${it.unitLabel}` : ''} × ₹{price.toLocaleString('en-IN')}
                               </Text>
                               <Text style={[styles.itemTotalText, { flex: 1.2, textAlign: 'right', color: colors.text }]}>
                                 ₹ {lineTotal.toLocaleString('en-IN')}
@@ -2584,7 +2596,7 @@ export default function CustomersScreen() {
       </View>
 
       {/* Add Customer Modal */}
-      <Modal visible={showAddModal} transparent animationType="slide">
+      <Modal visible={showAddModal} transparent animationType="slide" onRequestClose={() => setShowAddModal(false)}>
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
           style={[styles.modalOverlay, { backgroundColor: colors.modalOverlay }]}

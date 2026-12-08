@@ -11,7 +11,7 @@ import {
   View,
 } from 'react-native';
 import { useLocalSearchParams } from 'expo-router';
-import { collection, onSnapshot, query, where } from '../../firebase/firestore';
+import { collection, onSnapshot, query, where, writeBatch } from '../../firebase/firestore';
 import { db } from '../../firebaseConfig';
 import { AuthContext } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
@@ -19,8 +19,9 @@ import {
   STOCK_GROUPS,
   normalizeGroup,
   STOCK_ITEMS,
-  formatQty,
+  formatStock,
   formatRupees,
+  itemNameKey,
   matchesStockSearch,
   needsAttention,
   sortItemsByName,
@@ -30,15 +31,22 @@ import {
   type StockMove,
 } from '../../utils/stock';
 import {
+  cardBuyPrice,
   createStockItem,
   createStockItems,
   createStockItemsWithCounts,
   deleteStockItem,
   deleteStockItems,
+  rememberBillNames,
   saveStockCounts,
   setItemsGroup,
+  stockInFromBill,
   updateStockItem,
+  type BillStockIn,
 } from '../../utils/stockWrites';
+import { billLineInItemUnit, type ParsedBill } from '../../utils/billPdf';
+import { BillPdfModal, type BillPdfResult } from '../../components/stock/BillPdfModal';
+import { BillReadButtons } from '../../components/stock/BillReadButtons';
 import { AddManyItemsModal } from '../../components/stock/AddManyItemsModal';
 import { BulkCountModal } from '../../components/stock/BulkCountModal';
 import { MoveGroupModal } from '../../components/stock/MoveGroupModal';
@@ -48,6 +56,7 @@ import { ItemFormModal } from '../../components/stock/ItemFormModal';
 import { StartFromInvoicesModal } from '../../components/stock/StartFromInvoicesModal';
 import { StatusPill } from '../../components/stock/StatusPill';
 import { confirmAction, showMessage } from '../../utils/dialogs';
+import { useBackHandler } from '../../hooks/useBackHandler';
 
 const ALL = 'All';
 const ATTENTION = 'Attention';
@@ -72,6 +81,9 @@ export default function StockScreen() {
   const [showAddChooser, setShowAddChooser] = useState(false);
   const [showAddMany, setShowAddMany] = useState(false);
   const [showCounterSale, setShowCounterSale] = useState(false);
+  // Stock in from a bill (PDF or photo), without a vendor: read, then checked
+  const [showBillIn, setShowBillIn] = useState(false);
+  const [billForStock, setBillForStock] = useState<{ bill: ParsedBill; fromPhoto: boolean } | null>(null);
 
   // Select mode: tick many items, then move them to a group, type their counts, or delete them
   const [selectMode, setSelectMode] = useState(false);
@@ -138,6 +150,19 @@ export default function StockScreen() {
     setSelectMode(false);
     setChecked([]);
   };
+
+  // Phone back: an open item goes back to the list, ticking stops; then back to the previous screen
+  useBackHandler(() => {
+    if (selectedId) {
+      setSelectedId(null);
+      return true;
+    }
+    if (selectMode) {
+      endSelect();
+      return true;
+    }
+    return false;
+  });
   const toggleAllVisible = () => {
     const visibleIds = visible.map((i) => i.id);
     setChecked((prev) =>
@@ -172,6 +197,48 @@ export default function StockScreen() {
     setShowBulkCount(true);
   };
 
+  /** The checked bill's items go into stock (new items are made first, in the same save). */
+  const applyStockBill = (result: BillPdfResult) => {
+    setBillForStock(null);
+    if (!user) return;
+    const itemsById = new Map(items.map((i) => [i.id, i]));
+    const batch = writeBatch(db);
+    const remember: { itemId: string; billName: string }[] = [];
+    const lines: BillStockIn[] = [];
+    let made = 0;
+    for (const line of result.lines) {
+      const billLine = { qty: line.qty, unit: line.billUnit, rate: line.rate, alt: line.alt };
+      let item = line.itemId ? itemsById.get(line.itemId) : undefined;
+      if (line.action === 'new' && line.newItem) {
+        const fields = {
+          ...line.newItem,
+          isService: false,
+          priceIncludesGst: false,
+          buyPrice: cardBuyPrice(billLineInItemUnit(billLine, line.newItem).unitCost),
+          billNames: [line.billName],
+          source: 'bill-stock-in',
+        };
+        const id = createStockItem(user.uid, fields, null, batch);
+        item = { id, ...fields, stock: 0, avgCost: null };
+        made += 1;
+      } else if (item && itemNameKey(item.name) !== itemNameKey(line.billName)) {
+        if (!(item.billNames || []).some((n) => itemNameKey(n) === itemNameKey(line.billName))) {
+          remember.push({ itemId: item.id, billName: line.billName });
+        }
+      }
+      if (!item) continue;
+      const { qty, unitCost } = billLineInItemUnit(billLine, item);
+      lines.push({ item, qty, unitCost });
+    }
+    const count = stockInFromBill(user.uid, lines, { billNo: result.billNo || undefined, date: result.date ?? new Date() }, batch);
+    rememberBillNames(remember);
+    showMessage(
+      'Added to stock',
+      `${count} item${count === 1 ? '' : 's'} from the bill ${count === 1 ? 'is' : 'are'} in stock now${made ? ` (${made} new)` : ''}. ` +
+        `Each shows in the item's history as "Stock in · Bought".`
+    );
+  };
+
   const askDeleteItem = (item: StockItem, moves: StockMove[]) => {
     confirmAction(
       'Delete item?',
@@ -197,6 +264,7 @@ export default function StockScreen() {
               {(
                 [
                   ['➕ One item', 'All details: unit, prices, rack, today\'s count', () => setForm({ item: null, moves: [] })],
+                  ['📥 Stock in from a bill', 'Read a bill (PDF, camera or gallery): its items go into stock', () => setShowBillIn(true)],
                   ['📝 Many items at once', 'Type one name per line (with a count if you like)', () => setShowAddMany(true)],
                   ['📄 From my old invoices', 'Item names from your old bills', () => setShowImport(true)],
                 ] as [string, string, () => void][]
@@ -216,6 +284,36 @@ export default function StockScreen() {
             </View>
           </View>
         </Modal>
+      )}
+      {showBillIn && (
+        <Modal visible transparent animationType="fade" onRequestClose={() => setShowBillIn(false)}>
+          <View style={[styles.chooserOverlay, { backgroundColor: colors.modalOverlay }]}>
+            <Pressable style={StyleSheet.absoluteFill} onPress={() => setShowBillIn(false)} accessibilityLabel="Close" />
+            <View style={[styles.chooser, { backgroundColor: colors.surface }]}>
+              <Text style={[styles.chooserTitle, { color: colors.text }]}>Stock in from a bill</Text>
+              <Text style={[styles.chooserSub, { color: colors.textSecondary, marginBottom: 12 }]}>
+                {"The items on the bill go into stock; you check them first. Nothing is written in a vendor's account (for that, use Vendors → the vendor → Purchase)."}
+              </Text>
+              <BillReadButtons
+                needItems
+                onRead={(bill, from) => {
+                  setShowBillIn(false);
+                  setBillForStock({ bill, fromPhoto: from === 'photo' });
+                }}
+              />
+            </View>
+          </View>
+        </Modal>
+      )}
+      {billForStock && (
+        <BillPdfModal
+          mode="stock"
+          bill={billForStock.bill}
+          fromPhoto={billForStock.fromPhoto}
+          stockItems={items}
+          onClose={() => setBillForStock(null)}
+          onApply={applyStockBill}
+        />
       )}
       {showCounterSale && user && <CounterSaleModal userId={user.uid} onClose={() => setShowCounterSale(false)} />}
       {showAddMany && user && (
@@ -374,7 +472,7 @@ export default function StockScreen() {
             </>
           ) : (
             <>
-              <Text style={[styles.qty, { color: qtyColor }]}>{formatQty(item.stock, item.unit)}</Text>
+              <Text style={[styles.qty, { color: qtyColor }]}>{formatStock(item.stock, item)}</Text>
               <StatusPill status={status} />
             </>
           )}
