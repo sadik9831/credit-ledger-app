@@ -815,7 +815,8 @@ async function scanFileForCustomer(file) {
   let canvas = null;
   if (isPdf) {
     const pdfjs = await withTimeout(loadPdfJs(), 60000, 'Could not download the PDF reader. Check the internet connection.');
-    const pdf = await pdfjs.getDocument({ data: await file.arrayBuffer() }).promise;
+    // isEvalSupported: false — a crafted PDF font cannot run code on this page (pdf.js CVE-2024-4367)
+    const pdf = await pdfjs.getDocument({ data: await file.arrayBuffer(), isEvalSupported: false }).promise;
     const page = await pdf.getPage(1);
     const textLines = await pdfTextLines(page);
     if (textLines.map((l) => l.text).join('').length >= 40) {

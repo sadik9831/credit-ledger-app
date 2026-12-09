@@ -19,7 +19,6 @@ import {
   onSnapshot,
   doc,
   updateDoc,
-  deleteDoc,
   writeBatch,
 } from '../../firebase/firestore';
 import { AuthContext } from '../../context/AuthContext';
@@ -31,6 +30,7 @@ import { CounterSaleModal } from '../../components/stock/CounterSaleModal';
 import { formatDate } from '../../utils/dateFilters';
 import { CUSTOMER_LEDGER } from '../../utils/ledgerSync';
 import { saveInBackground, previewPartyBalance } from '../../utils/offlineWrites';
+import { BIN_DAYS, moveQuickPaymentToBin } from '../../utils/recycleBin';
 import { ledgerAccountFor } from '../../utils/customerLinks';
 import { STOCK_ITEMS, formatRupees, needsAttention, summarizeStock, type StockItem, type StockSummary } from '../../utils/stock';
 
@@ -333,19 +333,17 @@ export default function DashboardScreen() {
   const handleDeletePayment = (payment: QuickPaymentItem) => {
     Alert.alert(
       'Delete Quick Payment',
-      `Are you sure you want to delete payment of ₹ ${payment.amount} for "${payment.customerName}"?`,
+      `Are you sure you want to delete payment of ₹ ${payment.amount} for "${payment.customerName}"? It stays in the Recycle Bin for ${BIN_DAYS} days.`,
       [
         { text: 'Cancel', style: 'cancel' },
         {
           text: 'Delete',
           style: 'destructive',
-          onPress: () => {
+          onPress: async () => {
+            if (!user) return;
             try {
-              saveInBackground(deleteDoc(doc(db, 'quick_payments', payment.id)), 'deletion');
+              await moveQuickPaymentToBin(user.uid, payment);
               if (payment.transactionId) {
-                deleteDoc(doc(db, 'transactions', payment.transactionId)).catch((e) =>
-                  console.log('Linked transaction not found or already deleted:', e)
-                );
                 previewPartyBalance(
                   CUSTOMER_LEDGER,
                   customers.find((c) => c.id === payment.customerId),

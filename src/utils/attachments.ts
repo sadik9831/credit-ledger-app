@@ -2,9 +2,10 @@
  * Bill photo / PDF storage.
  *
  * File data (base64, often 250–650 KB) is kept in its own `attachments` collection instead of
- * inside transaction documents. Transactions only carry a small reference
- * ({ type, name, mimeType, size, attachmentId }), so loading lists of transactions stays fast;
- * the file itself is downloaded only when a transaction's details are opened.
+ * inside transaction documents. Transactions only carry small references
+ * ({ type, name, mimeType, size, attachmentId }) — the first file in `billAttachment`, any more
+ * in `moreAttachments` — so loading lists of transactions stays fast; a file itself is
+ * downloaded only when a transaction's details are opened.
  */
 import { useEffect, useState } from 'react';
 import { collection, deleteDoc, doc, getDoc, type WriteBatch } from '../firebase/firestore';
@@ -47,43 +48,89 @@ export function attachmentDocData(
 const dataCache = new Map<string, string>();
 
 /**
- * Adds the attachment chosen for a transaction to the transaction's write batch, so the file and
- * the transaction are saved together (offline too) and returns:
- *   bill        — the reference to store on the transaction (null = no attachment)
- *   replacedId  — a previous file that is no longer used; pass it to `deleteAttachment` after
+ * Most files one entry keeps. They are saved in one batch with the entry, and a batch can carry
+ * at most 10 MB: 10 files of at most ~850 KB each stay under it.
+ */
+export const MAX_BILL_FILES = 10;
+
+/** The bill-file fields of a transaction */
+type WithBills =
+  | { billAttachment?: BillAttachment | null; moreAttachments?: BillAttachment[] | null; invoicePhoto?: string }
+  | null
+  | undefined;
+
+/**
+ * Every bill file of a transaction, in order. The first is in `billAttachment` (or, on very old
+ * entries, the photo itself in `invoicePhoto`); the 2nd onwards are in `moreAttachments`. The
+ * first stays in `billAttachment` so older entries, the invoice website and backups read it as
+ * before.
+ */
+export function transactionAttachments(t: WithBills): BillAttachment[] {
+  if (!t) return [];
+  const first: BillAttachment | null =
+    t.billAttachment ||
+    (typeof t.invoicePhoto === 'string' && t.invoicePhoto
+      ? { type: 'image', name: 'Bill_Photo.jpg', data: t.invoicePhoto, mimeType: 'image/jpeg' }
+      : null);
+  const more = Array.isArray(t.moreAttachments) ? t.moreAttachments.filter(Boolean) : [];
+  return first ? [first, ...more] : more;
+}
+
+/** Ids of a transaction's stored files (to delete them with it) */
+export const transactionAttachmentIds = (t: WithBills): string[] =>
+  transactionAttachments(t)
+    .map((bill) => bill.attachmentId)
+    .filter((id): id is string => !!id);
+
+/** Badge for an entry's files: "📷 Bill Photo", "📄 Bill PDF" or "📎 3 files" ('' when none) */
+export function attachmentsLabel(bills: BillAttachment[]): string {
+  if (bills.length === 0) return '';
+  if (bills.length > 1) return `📎 ${bills.length} files`;
+  return bills[0].type === 'pdf' ? '📄 Bill PDF' : '📷 Bill Photo';
+}
+
+/** Excel / backup column: "No", "Yes" or "Yes (3 files)" */
+export function attachmentsSummary(t: WithBills): string {
+  const count = transactionAttachments(t).length;
+  return count > 1 ? `Yes (${count} files)` : count ? 'Yes' : 'No';
+}
+
+/**
+ * Adds the files chosen for a transaction to the transaction's write batch, so the files and the
+ * transaction are saved together (offline too). Returns:
+ *   bills       — the references to store on the transaction, in order: the first goes in
+ *                 `billAttachment`, the rest in `moreAttachments`
+ *   removedIds  — earlier files that are no longer used; pass each to `deleteAttachment` after
  *                 starting the batch commit
  *
- *  - nothing chosen          → no attachment; the previous file (if any) is replaced
- *  - unchanged existing file → its reference as-is
- *  - newly picked file       → stored in the batch; the previous file (if any) is replaced
+ * A file already stored (it has an attachmentId) keeps its reference; a newly picked one is
+ * stored in the batch.
  */
-export function stageTransactionAttachment(
+export function stageTransactionAttachments(
   batch: WriteBatch,
   userId: string,
-  chosen: BillAttachment | null,
-  previous: BillAttachment | null | undefined,
+  chosen: BillAttachment[],
+  previous: BillAttachment[],
   parent: { collection: string; id?: string }
-): { bill: BillAttachment | null; replacedId?: string } {
-  const prevId = previous?.attachmentId;
-
-  if (!chosen) return { bill: null, replacedId: prevId };
-
-  // Existing stored file, not replaced
-  if (chosen.attachmentId && !chosen.data) {
-    return { bill: toAttachmentRef(chosen, chosen.attachmentId) };
-  }
-  if (chosen.attachmentId && chosen.attachmentId === prevId) {
-    return { bill: toAttachmentRef(chosen, chosen.attachmentId) };
-  }
-
-  const clean = sanitizeBillAttachment(chosen);
-  if (!clean || !clean.data) return { bill: null, replacedId: prevId };
-
-  const ref = doc(collection(db, ATTACHMENTS));
-  batch.set(ref, attachmentDocData(clean as BillAttachment & { data: string }, userId, parent));
-  dataCache.set(ref.id, clean.data);
-
-  return { bill: toAttachmentRef(clean, ref.id), replacedId: prevId && prevId !== ref.id ? prevId : undefined };
+): { bills: BillAttachment[]; removedIds: string[] } {
+  const bills: BillAttachment[] = [];
+  chosen.slice(0, MAX_BILL_FILES).forEach((bill) => {
+    if (bill.attachmentId) {
+      bills.push(toAttachmentRef(bill, bill.attachmentId));
+      return;
+    }
+    const clean = sanitizeBillAttachment(bill);
+    if (!clean || !clean.data) return;
+    const ref = doc(collection(db, ATTACHMENTS));
+    batch.set(ref, attachmentDocData(clean as BillAttachment & { data: string }, userId, parent));
+    dataCache.set(ref.id, clean.data);
+    bills.push(toAttachmentRef(clean, ref.id));
+  });
+  const kept = new Set(bills.map((bill) => bill.attachmentId));
+  const removedIds = previous
+    .map((bill) => bill.attachmentId)
+    .filter((id): id is string => !!id && !kept.has(id));
+  return { bills, removedIds };
 }
 
 /**

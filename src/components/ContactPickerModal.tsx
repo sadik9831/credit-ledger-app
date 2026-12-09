@@ -22,6 +22,7 @@ import { db } from '../firebaseConfig';
 import { useTheme } from '../context/ThemeContext';
 import { toTitleCase } from '../utils/textFormatting';
 import { saveInBackground } from '../utils/offlineWrites';
+import { BIN_DAYS, moveToBin, readBinRecord, type BinRecord } from '../utils/recycleBin';
 import { normalizeName, normalizePhone, toMillis } from '../utils/contactMatching';
 
 interface ExistingCustomer {
@@ -231,18 +232,26 @@ export function ContactPickerModal({
     const message =
       `Remove ${removableBulk.length} customers that were added by the earlier "Import All"?` +
       (keptCount > 0 ? `\n\n${keptCount} of them already have transactions and will be kept.` : '') +
-      '\n\nThis cannot be undone.';
+      `\n\nThey stay in the Recycle Bin for ${BIN_DAYS} days.`;
 
     const doRemove = async () => {
+      if (!userId) return;
       setSaving(true);
       try {
-        const commits: Promise<unknown>[] = [];
-        for (let i = 0; i < removableBulk.length; i += BATCH_SIZE) {
-          const batch = writeBatch(db);
-          removableBulk.slice(i, i + BATCH_SIZE).forEach(c => batch.delete(doc(db, 'customers', c.id)));
-          commits.push(batch.commit());
-        }
-        saveInBackground(Promise.all(commits), 'removal');
+        // To the Recycle Bin as one entry (the customers' records as they are stored)
+        const records = (await Promise.all(removableBulk.map(c => readBinRecord('customers', c.id)))).filter(
+          (r): r is BinRecord => !!r
+        );
+        const removedNames = removableBulk.map(c => c.name);
+        moveToBin(
+          userId,
+          {
+            kind: 'customers',
+            title: `${records.length} imported customers`,
+            detail: removedNames.slice(0, 6).join(', ') + (removedNames.length > 6 ? ` and ${removedNames.length - 6} more` : ''),
+          },
+          records
+        );
         const removedIds = new Set(removableBulk.map(c => c.id));
         // Those contacts are no longer "already added"
         const remaining = customers.filter(c => !removedIds.has(c.id));

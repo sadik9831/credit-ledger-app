@@ -18,7 +18,9 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { gstInvoiceHref } from '../../utils/gstInvoice';
 import { billingNamesOf, ledgerAccountFor, linkProblem } from '../../utils/customerLinks';
 import { useStockItems } from '../../hooks/useStockItems';
-import { removeStockLinesForRef } from '../../utils/stockWrites';
+import { billStockForBin } from '../../utils/stockWrites';
+import { BIN_DAYS, binMoney, entryTitle, moveToBin, readBinRecord, type BinRecord } from '../../utils/recycleBin';
+import { PaidStatusBadge } from '../../components/PaidStatusBadge';
 import { normalizeName, normalizePhone } from '../../utils/contactMatching';
 import { db } from '../../firebaseConfig';
 import {
@@ -26,7 +28,6 @@ import {
   query,
   where,
   onSnapshot,
-  deleteDoc,
   doc,
   updateDoc,
   getDocs,
@@ -64,11 +65,14 @@ import { toTitleCase } from '../../utils/textFormatting';
 import { InvoiceGeneratorModal, type EditableInvoice } from '../../components/InvoiceGeneratorModal';
 import { useBackHandler } from '../../hooks/useBackHandler';
 import { BillAttachment } from '../../utils/billAttachment';
-import { stageTransactionAttachment, deleteAttachment } from '../../utils/attachments';
 import {
-  BillAttachmentPicker,
-  BillAttachmentViewer,
-} from '../../components/BillAttachmentSection';
+  stageTransactionAttachments,
+  deleteAttachment,
+  transactionAttachments,
+  transactionAttachmentIds,
+  attachmentsLabel,
+} from '../../utils/attachments';
+import { BillAttachmentPicker, BillAttachmentsViewer } from '../../components/BillAttachmentSection';
 
 interface Customer {
   id: string;
@@ -118,6 +122,8 @@ interface Transaction {
   notes?: string;
   invoicePhoto?: string;
   billAttachment?: BillAttachment | null;
+  /** Bill / proof files after the first (see utils/attachments) */
+  moreAttachments?: BillAttachment[] | null;
   // Unique per-user customer transaction number (CTN-0001), assigned by the ledger sync
   txnNo?: string;
   // Saved on this phone but not uploaded yet (offline, or upload in progress)
@@ -185,15 +191,18 @@ export default function CustomersScreen() {
   // Stock items: deleting an invoice entry that took items out of stock puts them back
   const stockItems = useStockItems(user?.uid);
   const stockById = new Map(stockItems.map((i) => [i.id, i]));
-  const putStockBack = (txs: { id: string; items?: TransactionLineItem[] }[]) => {
-    if (!user) return;
-    txs
-      .filter((t) => (t.items || []).some((line) => line.itemId))
-      .forEach((t) =>
-        removeStockLinesForRef(user.uid, t.id, stockById).catch((error) =>
-          console.warn('Stock not put back for', t.id, error)
-        )
-      );
+  /**
+   * Entries being deleted, ready for the Recycle Bin: the entries, the stock lines their invoices
+   * made (the stock comes back), and their bill / proof files (kept until deleted for good).
+   */
+  const entriesForBin = async (entries: BinRecord[]) => {
+    const withStock = entries.filter((e) => (e.data.items || []).some((line: TransactionLineItem) => line.itemId));
+    const stock = user ? await billStockForBin(user.uid, withStock.map((e) => e.id), stockById) : { records: [], updates: [] };
+    return {
+      records: [...entries, ...stock.records],
+      updates: stock.updates,
+      attachmentIds: entries.flatMap((e) => transactionAttachmentIds(e.data)),
+    };
   };
   const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
 
@@ -245,7 +254,7 @@ export default function CustomersScreen() {
   const [newlyAddedIds, setNewlyAddedIds] = useState<string[]>([]);
   const [viewingTransaction, setViewingTransaction] = useState<Transaction | null>(null);
   const [editingTransactionId, setEditingTransactionId] = useState<string | null>(null);
-  const [attachedBill, setAttachedBill] = useState<BillAttachment | null>(null);
+  const [attachedBills, setAttachedBills] = useState<BillAttachment[]>([]);
 
   const [formData, setFormData] = useState({
     name: '',
@@ -306,7 +315,7 @@ export default function CustomersScreen() {
   const closeTransactionModal = () => {
     setShowTransactionModal(false);
     setEditingTransactionId(null);
-    setAttachedBill(null);
+    setAttachedBills([]);
     setTransactionData({ type: 'credit', amount: '', description: '', invoiceNo: '', date: formatDateToDMY() });
   };
 
@@ -560,18 +569,21 @@ export default function CustomersScreen() {
         ? doc(db, 'transactions', editingTransactionId)
         : doc(collection(db, 'transactions'));
       const batch = writeBatch(db);
-      const { bill: savedBill, replacedId } = stageTransactionAttachment(
+      const { bills: savedBills, removedIds } = stageTransactionAttachments(
         batch,
         user?.uid ?? '',
-        attachedBill,
-        original?.billAttachment,
+        attachedBills,
+        transactionAttachments(original),
         { collection: 'transactions', id: txRef.id }
       );
-      payload.billAttachment = savedBill;
+      // The first file in billAttachment (as always), any more in moreAttachments
+      payload.billAttachment = savedBills[0] ?? null;
+      const moreBills = savedBills.slice(1);
 
       if (editingTransactionId) {
         batch.update(txRef, {
           ...payload,
+          moreAttachments: moreBills.length ? moreBills : deleteField(),
           invoicePhoto: deleteField(),
           invoiceNo: trimmedInvoiceNo ? trimmedInvoiceNo : deleteField(),
           appliedToCredits: split ? split.appliedToCredits : deleteField(),
@@ -586,6 +598,7 @@ export default function CustomersScreen() {
           userId: user?.uid,
           createdAt: now,
           ...payload,
+          ...(moreBills.length ? { moreAttachments: moreBills } : {}),
           ...(trimmedInvoiceNo ? { invoiceNo: trimmedInvoiceNo } : {}),
           ...(split
             ? {
@@ -597,7 +610,7 @@ export default function CustomersScreen() {
         });
       }
       saveInBackground(batch.commit(), 'transaction');
-      deleteAttachment(replacedId);
+      removedIds.forEach(deleteAttachment);
 
       // Customer directory balance updates straight away (offline too)
       previewPartyBalance(CUSTOMER_LEDGER, customerById(selectedCustomer.id), {
@@ -624,12 +637,19 @@ export default function CustomersScreen() {
           }
           Alert.alert('Payment Recorded', `Settled against:\n${lines.join('\n')}`);
         } else {
-          Alert.alert('Success', savedBill ? 'Transaction recorded with bill proof' : 'Transaction recorded');
+          Alert.alert(
+            'Success',
+            savedBills.length > 1
+              ? `Transaction recorded with ${savedBills.length} bill / proof files`
+              : savedBills.length
+                ? 'Transaction recorded with bill proof'
+                : 'Transaction recorded'
+          );
         }
       }
 
       setTransactionData({ type: 'credit', amount: '', description: '', invoiceNo: '', date: formatDateToDMY() });
-      setAttachedBill(null);
+      setAttachedBills([]);
       setShowTransactionModal(false);
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : 'An error occurred';
@@ -699,26 +719,45 @@ export default function CustomersScreen() {
   };
 
   const deleteTransaction = (transactionId: string) => {
-    const doDelete = () => {
-      const txToDelete = transactions.find((t) => t.id === transactionId);
-      saveInBackground(deleteDoc(doc(db, 'transactions', transactionId)), 'deletion');
-      deleteAttachment(txToDelete?.billAttachment?.attachmentId);
-      // Items the invoice took out of stock come back
-      if (txToDelete) putStockBack([txToDelete]);
-      if (txToDelete) {
-        previewPartyBalance(CUSTOMER_LEDGER, customerById(txToDelete.customerId), {
-          balance: -balanceEffect(CUSTOMER_LEDGER, txToDelete),
+    // To the Recycle Bin, with the stock lines its invoice made (the items come back into stock)
+    const doDelete = async () => {
+      if (!user) return;
+      try {
+        const entry = await readBinRecord('transactions', transactionId);
+        if (!entry) return;
+        const customer = customerById(entry.data.customerId);
+        const parts = await entriesForBin([entry]);
+        moveToBin(
+          user.uid,
+          {
+            kind: 'customer_entry',
+            title: entryTitle(entry.data),
+            detail: [customer?.name, entry.data.txnNo, formatDate(entry.data.date)].filter(Boolean).join(' · '),
+            needs: entry.data.customerId
+              ? { collection: 'customers', id: entry.data.customerId, label: customer?.name || 'The customer' }
+              : undefined,
+            attachmentIds: parts.attachmentIds,
+          },
+          parts.records,
+          parts.updates
+        );
+        previewPartyBalance(CUSTOMER_LEDGER, customer, {
+          balance: -balanceEffect(CUSTOMER_LEDGER, entry.data),
           count: -1,
         });
+      } catch (error) {
+        console.error('Error deleting transaction:', error);
+        Alert.alert('Not deleted', 'The transaction could not be deleted. Check the internet and try again.');
       }
     };
 
+    const question = `Delete this transaction? It stays in the Recycle Bin for ${BIN_DAYS} days, so it can be brought back.`;
     if (Platform.OS === 'web') {
-      if (window.confirm('Are you sure you want to delete this transaction?')) {
+      if (window.confirm(question)) {
         doDelete();
       }
     } else {
-      Alert.alert('Delete Transaction', 'Are you sure you want to delete this transaction?', [
+      Alert.alert('Delete Transaction', question, [
         { text: 'Cancel', style: 'cancel' },
         { text: 'Delete', style: 'destructive', onPress: doDelete },
       ]);
@@ -740,17 +779,7 @@ export default function CustomersScreen() {
       invoiceNo: transaction.invoiceNo || '',
       date: formatDateToDMY(transaction.date),
     });
-    setAttachedBill(
-      transaction.billAttachment ||
-        (transaction.invoicePhoto
-          ? {
-              type: 'image',
-              name: 'Bill_Photo.jpg',
-              data: transaction.invoicePhoto,
-              mimeType: 'image/jpeg',
-            }
-          : null)
-    );
+    setAttachedBills(transactionAttachments(transaction));
     setShowTransactionModal(true);
   };
 
@@ -856,7 +885,12 @@ export default function CustomersScreen() {
         `Delete ${from.name}`,
         true
       );
-      if (deleteOld) saveInBackground(deleteDoc(doc(db, 'customers', fromId)), 'deletion');
+      if (deleteOld && user) {
+        const record = await readBinRecord('customers', fromId);
+        if (record) {
+          moveToBin(user.uid, { kind: 'customer', title: `Customer: ${from.name}`, detail: `No entries: they were moved to ${target.name}` }, [record]);
+        }
+      }
     } catch (error) {
       console.error('Error moving transactions:', error);
       Alert.alert('Not moved', 'The transactions could not be moved. Check the internet and try again.');
@@ -999,32 +1033,42 @@ export default function CustomersScreen() {
           where('customerId', '==', customerId)
         );
         const transSnapshot = await getDocs(transQuery);
+        const customerRecord = await readBinRecord('customers', customerId);
+        if (!user || !customerRecord) return;
 
-        // Delete transactions first, then the customer last, so a failure never
-        // leaves orphaned ledger entries. Firestore batches are limited to 500 writes.
+        // To the Recycle Bin as one entry: the transactions first, the customer last (moveToBin
+        // keeps that order), so a failure never leaves ledger entries without their customer.
         // Writes are not awaited: offline they are saved on the phone and uploaded later.
-        const refs = transSnapshot.docs.map((d) => d.ref);
-        const commits: Promise<unknown>[] = [];
-        for (let i = 0; i < refs.length; i += 450) {
-          const batch = writeBatch(db);
-          refs.slice(i, i + 450).forEach((ref) => batch.delete(ref));
-          commits.push(batch.commit());
-        }
-        // Billing names whose bills went into this account: their bills go to their own account again
-        billingNamesOf(customers, customerId).forEach((c) =>
-          commits.push(updateDoc(doc(db, 'customers', c.id), { ledgerCustomerId: deleteField() }))
+        const parts = await entriesForBin(
+          transSnapshot.docs.map((d) => ({ collection: 'transactions', id: d.id, data: d.data() as Record<string, any> }))
         );
-        commits.push(deleteDoc(doc(db, 'customers', customerId)));
-        saveInBackground(Promise.all(commits), 'deletion');
-        // Bill files are removed separately (a missing file must not block the deletion)
-        transSnapshot.docs.forEach((d) => deleteAttachment(d.data().billAttachment?.attachmentId));
-        // Items its invoices took out of stock come back
-        putStockBack(transSnapshot.docs.map((d) => ({ id: d.id, items: d.data().items })));
+        // Billing names whose bills went into this account: their bills go to their own account
+        // again (linked back if the customer is restored)
+        const billingNames = billingNamesOf(customers, customerId);
+        const balance = Number(customerRecord.data.currentBalance) || 0;
+        moveToBin(
+          user.uid,
+          {
+            kind: 'customer',
+            title: `Customer: ${customerName}`,
+            detail:
+              `${transSnapshot.size} ${transSnapshot.size === 1 ? 'entry' : 'entries'}` +
+              (balance ? ` · balance ${binMoney(balance)}` : '') +
+              (customerRecord.data.place ? ` · ${customerRecord.data.place}` : ''),
+            patches: billingNames.map((c) => ({ collection: 'customers', id: c.id, data: { ledgerCustomerId: customerId } })),
+            attachmentIds: parts.attachmentIds,
+          },
+          [...parts.records, customerRecord],
+          [
+            ...parts.updates,
+            ...billingNames.map((c) => ({ collection: 'customers', id: c.id, data: { ledgerCustomerId: deleteField() } })),
+          ]
+        );
 
         if (selectedCustomer?.id === customerId) {
           setSelectedCustomer(null);
         }
-        Alert.alert('Deleted', `${customerName} and their records were removed.`);
+        Alert.alert('Deleted', `${customerName} and their records are in the Recycle Bin for ${BIN_DAYS} days.`);
       } catch (error) {
         console.error('Error deleting customer:', error);
         Alert.alert('Error', 'Error deleting customer');
@@ -1032,13 +1076,13 @@ export default function CustomersScreen() {
     };
 
     if (Platform.OS === 'web') {
-      if (window.confirm(`Delete ${customerName} and all associated ledger records? This cannot be undone.`)) {
+      if (window.confirm(`Delete ${customerName} and all associated ledger records? They stay in the Recycle Bin for ${BIN_DAYS} days.`)) {
         doDelete();
       }
     } else {
       Alert.alert(
         'Delete Customer',
-        `Delete ${customerName} and all associated records? This cannot be undone.`,
+        `Delete ${customerName} and all associated records? They stay in the Recycle Bin for ${BIN_DAYS} days.`,
         [
           { text: 'Cancel', style: 'cancel' },
           { text: 'Delete', style: 'destructive', onPress: doDelete },
@@ -1093,6 +1137,8 @@ export default function CustomersScreen() {
   const filteredTransactions = transactions.filter((t) =>
     isDateInRange(t.date, dateFilter, customStartDate, customEndDate)
   );
+  // What is still owed on each credit (from all of the customer's entries, not just the shown dates)
+  const creditRemaining = getCreditRemainingBalances(transactions);
 
   const calculateCustomerBalance = (items: Transaction[]) => {
     let balance = 0;
@@ -1710,7 +1756,7 @@ export default function CustomersScreen() {
               style={[styles.addButton, { backgroundColor: colors.secondary }]}
               onPress={() => {
                 setEditingTransactionId(null);
-                setAttachedBill(null);
+                setAttachedBills([]);
                 setTransactionData({ type: 'credit', amount: '', description: '', invoiceNo: '', date: formatDateToDMY() });
                 setShowTransactionModal(true);
               }}
@@ -1770,10 +1816,10 @@ export default function CustomersScreen() {
                             <Text style={[styles.invoicePillText, { color: colors.primary }]}>🏢 {item.billedToName}</Text>
                           </View>
                         ) : null}
-                        {item.billAttachment || item.invoicePhoto ? (
+                        {transactionAttachments(item).length ? (
                           <View style={[styles.invoicePill, { backgroundColor: isDark ? '#064E3B' : '#DCFCE7' }]}>
                             <Text style={[styles.invoicePillText, { color: '#15803D' }]}>
-                              {item.billAttachment?.type === 'pdf' ? '📄 Bill PDF' : '📷 Bill Photo'}
+                              {attachmentsLabel(transactionAttachments(item))}
                             </Text>
                           </View>
                         ) : null}
@@ -1793,33 +1839,25 @@ export default function CustomersScreen() {
                         </Text>
                       </Text>
                     </View>
-                    <Text
-                      style={[
-                        styles.transactionAmount,
-                        {
-                          color:
-                            item.type === 'credit'
-                              ? (isDark ? '#FBBF24' : '#B45309')
-                              : (isDark ? '#34D399' : '#15803D'),
-                        },
-                      ]}
-                    >
-                      {item.type === 'credit' ? '+' : '-'} ₹ {item.amount.toLocaleString('en-IN')}
-                    </Text>
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    style={[
-                      styles.deleteButtonRed,
-                      {
-                        backgroundColor: colors.dangerBg,
-                        borderColor: colors.dangerBorder,
-                      },
-                    ]}
-                    onPress={() => deleteTransaction(item.id)}
-                    activeOpacity={0.6}
-                  >
-                    <Text style={[styles.deleteButtonRedText, { color: colors.danger }]}>✕</Text>
+                    <View style={{ alignItems: 'flex-end' }}>
+                      <Text
+                        style={[
+                          styles.transactionAmount,
+                          {
+                            color:
+                              item.type === 'credit'
+                                ? (isDark ? '#FBBF24' : '#B45309')
+                                : (isDark ? '#34D399' : '#15803D'),
+                          },
+                        ]}
+                      >
+                        {item.type === 'credit' ? '+' : '-'} ₹ {item.amount.toLocaleString('en-IN')}
+                      </Text>
+                      {/* 🔴 pending · 🟡 partial · 🟢 cleared (delete is inside the transaction) */}
+                      {item.type === 'credit' ? (
+                        <PaidStatusBadge amount={item.amount} remaining={creditRemaining[item.id]} isDark={isDark} />
+                      ) : null}
+                    </View>
                   </TouchableOpacity>
                 </View>
               ))
@@ -2190,18 +2228,8 @@ export default function CustomersScreen() {
                     ) : null}
 
                     {/* Attached Bill / Verification Proof */}
-                    <BillAttachmentViewer
-                      attachment={
-                        viewingTransaction.billAttachment ||
-                        (viewingTransaction.invoicePhoto
-                          ? {
-                              type: 'image',
-                              name: 'Bill_Photo.jpg',
-                              data: viewingTransaction.invoicePhoto,
-                              mimeType: 'image/jpeg',
-                            }
-                          : null)
-                      }
+                    <BillAttachmentsViewer
+                      attachments={transactionAttachments(viewingTransaction)}
                       colors={colors}
                       isDark={isDark}
                     />
@@ -2390,8 +2418,8 @@ export default function CustomersScreen() {
 
                 {/* Optional Bill Attachment Picker */}
                 <BillAttachmentPicker
-                  attachment={attachedBill}
-                  onAttachmentChange={setAttachedBill}
+                  attachments={attachedBills}
+                  onAttachmentsChange={setAttachedBills}
                   colors={colors}
                   isDark={isDark}
                 />

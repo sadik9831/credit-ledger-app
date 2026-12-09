@@ -1667,19 +1667,19 @@ async function performInvoiceDeletion(invoiceId, invoiceNo) {
     return false;
   }
 
-  let message = `Are you sure you want to PERMANENTLY delete Invoice #${invoiceNo}?`;
+  let message = `Are you sure you want to delete Invoice #${invoiceNo}?`;
   if (status.creditExists) {
     message += `\n\nThis also removes its ${formatRupees(status.creditAmount)} entry${status.paymentExists ? ' and its "Paid now" payment' : ''} from ${status.customerName}'s ledger in the Credit Ledger app.`;
   }
   if (status.otherPayments > 0) {
     message += `\n\n${status.otherPayments} payment(s) recorded in the app for this invoice will stay in the ledger (as advance).`;
   }
-  message += '\n\nThis action CANNOT be undone.';
+  message += '\n\nIt stays in the Recycle Bin of the Credit Ledger app (menu → Recycle Bin) for 30 days and can be restored from there.';
   if (!confirm(message)) return false;
 
   try {
     await DB().deleteInvoice(invoiceId);
-    alert(`Invoice #${invoiceNo} was successfully deleted.`);
+    alert(`Invoice #${invoiceNo} was deleted. It is in the app's Recycle Bin for 30 days.`);
     if (currentEditInvoiceId === invoiceId) resetToNewInvoice();
     else if (!isEditingMode) await fetchInvoiceData();
     await loadInvoiceNumbers();

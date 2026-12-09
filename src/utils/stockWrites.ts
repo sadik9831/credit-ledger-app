@@ -8,13 +8,17 @@
  */
 import { arrayUnion, collection, doc, getDocs, increment, query, where, writeBatch } from '../firebase/firestore';
 import { db } from '../firebaseConfig';
+import { formatDate } from './dateFilters';
 import { saveInBackground } from './offlineWrites';
+import { binMoney, binRecord, moveToBin, readBinRecord, type BinRecord, type BinUpdate } from './recycleBin';
 import {
   HOSE_BRAND,
   HOSE_GROUP,
+  MOVE_LABELS,
   OTHERS_GROUP,
   STOCK_ITEMS,
   STOCK_MOVES,
+  formatStock,
   nextAverageCost,
   round2,
   round3,
@@ -163,15 +167,6 @@ export function updateStockItem(itemId: string, fields: StockItemFields): void {
   saveInBackground(batch.commit(), 'item');
 }
 
-/** Deletes an item and all its stock lines. */
-export function deleteStockItem(itemId: string, moves: StockMove[]): void {
-  const refs = [doc(db, STOCK_ITEMS, itemId), ...moves.map((m) => doc(db, STOCK_MOVES, m.id))];
-  for (let i = 0; i < refs.length; i += BATCH_SIZE) {
-    const batch = writeBatch(db);
-    refs.slice(i, i + BATCH_SIZE).forEach((ref) => batch.delete(ref));
-    saveInBackground(batch.commit(), 'deletion');
-  }
-}
 
 export interface NewStockMove {
   type: StockMoveType;
@@ -207,15 +202,41 @@ export function addStockMove(userId: string, item: StockItem, move: NewStockMove
   saveInBackground(batch.commit(), 'stock entry');
 }
 
-/** Deletes a stock line and takes its effect back out of the item's stock. */
-export function deleteStockMove(item: StockItem, move: StockMove): void {
-  const batch = writeBatch(db);
-  batch.delete(doc(db, STOCK_MOVES, move.id));
-  batch.update(doc(db, STOCK_ITEMS, item.id), {
-    stock: increment(-round3(Number(move.qty) || 0)),
-    updatedAt: new Date(),
+/** Deletes a stock line (to the Recycle Bin) and takes its effect back out of the item's stock. */
+export async function deleteStockMove(userId: string, item: StockItem, move: StockMove): Promise<void> {
+  const record = (await readBinRecord(STOCK_MOVES, move.id)) ?? binRecord(STOCK_MOVES, move);
+  moveToBin(
+    userId,
+    {
+      kind: 'stock_line',
+      title: `${MOVE_LABELS[move.type] ?? 'Stock line'} ${formatStock(move.qty, item, { sign: true })} · ${item.name}`,
+      detail: [formatDate(move.date), move.reason, move.note].filter(Boolean).join(' · '),
+      needs: { collection: STOCK_ITEMS, id: item.id, label: item.name },
+    },
+    [record],
+    [{ collection: STOCK_ITEMS, id: item.id, data: { stock: increment(-round3(Number(move.qty) || 0)), updatedAt: new Date() } }]
+  );
+}
+
+/** Deleting these stock lines: their items' stock goes back by the same amount (items still there) */
+export function stockBackUpdates(moves: Pick<StockMove, 'itemId' | 'qty'>[], itemsById: Map<string, StockItem>): BinUpdate[] {
+  const updates: BinUpdate[] = [];
+  stockChangeByItem(moves, []).forEach((change, itemId) => {
+    if (change !== 0 && itemsById.has(itemId)) {
+      updates.push({ collection: STOCK_ITEMS, id: itemId, data: { stock: increment(change), updatedAt: new Date() } });
+    }
   });
-  saveInBackground(batch.commit(), 'deletion');
+  return updates;
+}
+
+/** The stock lines of these bills / invoices, as records for the Recycle Bin, and the stock going back */
+export async function billStockForBin(
+  userId: string,
+  billIds: string[],
+  itemsById: Map<string, StockItem>
+): Promise<{ records: BinRecord[]; updates: BinUpdate[] }> {
+  const moves = (await Promise.all(billIds.map((id) => getStockLinesForRef(userId, id)))).flat();
+  return { records: moves.map((m) => binRecord(STOCK_MOVES, m)), updates: stockBackUpdates(moves, itemsById) };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -285,20 +306,6 @@ export function stageStockLinesForRef(
   });
 }
 
-/** A bill was deleted: its stock lines go too, and the stock comes back. */
-export async function removeStockLinesForRef(userId: string, refId: string, itemsById: Map<string, StockItem>): Promise<void> {
-  const oldMoves = await getStockLinesForRef(userId, refId);
-  if (!oldMoves.length) return;
-  const batch = writeBatch(db);
-  oldMoves.forEach((m) => batch.delete(doc(db, STOCK_MOVES, m.id)));
-  stockChangeByItem(oldMoves, []).forEach((change, itemId) => {
-    if (change !== 0 && itemsById.has(itemId)) {
-      batch.update(doc(db, STOCK_ITEMS, itemId), { stock: increment(change), updatedAt: new Date() });
-    }
-  });
-  saveInBackground(batch.commit(), 'stock lines');
-}
-
 // ---------------------------------------------------------------------------------------------
 // Counter sales (cash / UPI, no customer, no bill)
 // ---------------------------------------------------------------------------------------------
@@ -345,20 +352,22 @@ export function saveCounterSale(
   return ref.id;
 }
 
-/** Deletes a counter sale; its items come back into stock. */
+/** Deletes a counter sale (to the Recycle Bin); its items come back into stock. */
 export async function deleteCounterSale(userId: string, saleId: string, itemsById: Map<string, StockItem>): Promise<void> {
-  const oldMoves = await getStockLinesForRef(userId, saleId);
-  const batch = writeBatch(db);
-  batch.delete(doc(db, COUNTER_SALES, saleId));
-  stageStockLinesForRef(
-    batch,
+  const sale = await readBinRecord(COUNTER_SALES, saleId);
+  if (!sale) return;
+  const stock = await billStockForBin(userId, [saleId], itemsById);
+  const lines: { name?: string }[] = Array.isArray(sale.data.items) ? sale.data.items : [];
+  moveToBin(
     userId,
-    { collection: 'counter_sales', id: saleId, label: '', type: 'counter', date: new Date() },
-    [],
-    oldMoves,
-    itemsById
+    {
+      kind: 'counter_sale',
+      title: `Counter sale ${binMoney(sale.data.total)} (${sale.data.paidBy === 'upi' ? 'UPI' : 'Cash'})`,
+      detail: [formatDate(sale.data.date), lines.map((l) => l.name).filter(Boolean).join(', ')].filter(Boolean).join(' · '),
+    },
+    [sale, ...stock.records],
+    stock.updates
   );
-  saveInBackground(batch.commit(), 'deletion');
 }
 
 /** Adds many items at once (the starting list from old invoices). */
@@ -472,7 +481,7 @@ export function rememberBillNames(names: { itemId: string; billName: string }[])
   saveInBackground(batch.commit(), 'items');
 }
 
-/** Deletes many items with all their stock lines. Returns how many lines were deleted too. */
+/** Deletes items with all their stock lines (to the Recycle Bin, as one entry). Returns how many lines went too. */
 export async function deleteStockItems(userId: string, itemIds: string[]): Promise<number> {
   // The same one-item query the item page uses (userId is required by the security rules)
   const snaps = await Promise.all(
@@ -480,12 +489,26 @@ export async function deleteStockItems(userId: string, itemIds: string[]): Promi
       getDocs(query(collection(db, STOCK_MOVES), where('userId', '==', userId), where('itemId', '==', id)))
     )
   );
-  const moveRefs = snaps.flatMap((snap) => snap.docs.map((d) => d.ref));
-  const refs = [...moveRefs, ...itemIds.map((id) => doc(db, STOCK_ITEMS, id))];
-  for (let i = 0; i < refs.length; i += BATCH_SIZE) {
-    const batch = writeBatch(db);
-    refs.slice(i, i + BATCH_SIZE).forEach((ref) => batch.delete(ref));
-    saveInBackground(batch.commit(), 'deletion');
-  }
-  return moveRefs.length;
+  const moves = snaps.flatMap((snap) => snap.docs.map((d) => ({ collection: STOCK_MOVES, id: d.id, data: d.data() as Record<string, any> })));
+  const items = (await Promise.all(itemIds.map((id) => readBinRecord(STOCK_ITEMS, id)))).filter((r): r is BinRecord => !!r);
+  if (!items.length) return 0;
+  const names = items.map((i) => String(i.data.name || 'Item'));
+  const one = items.length === 1 ? (items[0].data as StockItem) : null;
+  moveToBin(
+    userId,
+    one
+      ? {
+          kind: 'stock_item',
+          title: `Item: ${names[0]}`,
+          detail: `${moves.length} stock line${moves.length === 1 ? '' : 's'} · in stock ${formatStock(one.stock, one)}`,
+        }
+      : {
+          kind: 'stock_items',
+          title: `${items.length} stock items`,
+          detail: names.slice(0, 6).join(', ') + (names.length > 6 ? ` and ${names.length - 6} more` : ''),
+        },
+    // The lines first, the items last: an item never stays without the lines it had
+    [...moves, ...items]
+  );
+  return moves.length;
 }

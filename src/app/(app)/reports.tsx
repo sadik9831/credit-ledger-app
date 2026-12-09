@@ -17,7 +17,6 @@ import {
   onSnapshot,
   doc,
   updateDoc,
-  deleteDoc,
   Timestamp,
   type QueryConstraint,
 } from '../../firebase/firestore';
@@ -27,7 +26,9 @@ import { useBusiness } from '../../context/BusinessContext';
 import { exportReportsPDF, exportCSV, exportExcel } from '../../utils/pdfExport';
 import { GstBillsCard } from '../../components/GstBillsCard';
 import { CUSTOMER_LEDGER } from '../../utils/ledgerSync';
+import { attachmentsLabel, attachmentsSummary, transactionAttachments } from '../../utils/attachments';
 import { saveInBackground, previewPartyBalance } from '../../utils/offlineWrites';
+import { BIN_DAYS, moveQuickPaymentToBin } from '../../utils/recycleBin';
 import {
   DATE_FILTER_OPTIONS,
   DateRange,
@@ -55,6 +56,7 @@ interface TransactionReport {
   /** Ledger transaction number: CTN-0001 (customers) / VTN-0001 (vendors) */
   txnNo?: string;
   billAttachment?: any;
+  moreAttachments?: any[];
   invoicePhoto?: string;
 }
 
@@ -232,6 +234,7 @@ export default function ReportsScreen() {
       txnNo: t.txnNo,
       date: t.date,
       billAttachment: t.billAttachment,
+      moreAttachments: t.moreAttachments,
       invoicePhoto: t.invoicePhoto,
     })),
     ...rawVendorTrans.map((t) => ({
@@ -245,6 +248,7 @@ export default function ReportsScreen() {
       txnNo: t.txnNo,
       date: t.date,
       billAttachment: t.billAttachment,
+      moreAttachments: t.moreAttachments,
       invoicePhoto: t.invoicePhoto,
     })),
     ...rawQuickPayments.map((t) => ({
@@ -354,7 +358,7 @@ export default function ReportsScreen() {
       t.amount,
       t.txnNo || '-',
       t.description || '',
-      t.billAttachment || t.invoicePhoto ? 'Yes' : 'No',
+      attachmentsSummary(t),
     ]);
 
     await exportExcel(
@@ -445,19 +449,24 @@ export default function ReportsScreen() {
     if (!selectedQuickPayment) return;
     Alert.alert(
       'Delete Quick Payment',
-      `Are you sure you want to delete the payment of ₹ ${selectedQuickPayment.amount} for "${selectedQuickPayment.name}"?`,
+      `Are you sure you want to delete the payment of ₹ ${selectedQuickPayment.amount} for "${selectedQuickPayment.name}"? It stays in the Recycle Bin for ${BIN_DAYS} days.`,
       [
         { text: 'Cancel', style: 'cancel' },
         {
           text: 'Delete',
           style: 'destructive',
-          onPress: () => {
+          onPress: async () => {
+            if (!user) return;
             try {
-              saveInBackground(deleteDoc(doc(db, 'quick_payments', selectedQuickPayment.id)), 'deletion');
+              await moveQuickPaymentToBin(user.uid, {
+                id: selectedQuickPayment.id,
+                transactionId: selectedQuickPayment.transactionId,
+                customerId: selectedQuickPayment.customerId,
+                customerName: selectedQuickPayment.name,
+                amount: selectedQuickPayment.amount,
+                date: selectedQuickPayment.date,
+              });
               if (selectedQuickPayment.transactionId) {
-                deleteDoc(doc(db, 'transactions', selectedQuickPayment.transactionId)).catch(() => {
-                  // Ignore if linked transaction already deleted
-                });
                 previewPartyBalance(CUSTOMER_LEDGER, { id: selectedQuickPayment.customerId }, {
                   balance: Number(selectedQuickPayment.amount) || 0,
                   count: -1,
@@ -840,10 +849,10 @@ export default function ReportsScreen() {
                             <Text style={[styles.invoicePillText, { color: colors.primary }]}>🧾 {item.invoiceNo}</Text>
                           </View>
                         ) : null}
-                        {item.billAttachment || item.invoicePhoto ? (
+                        {transactionAttachments(item).length ? (
                           <View style={[styles.invoicePill, { backgroundColor: isDark ? '#064E3B' : '#DCFCE7' }]}>
                             <Text style={[styles.invoicePillText, { color: '#15803D' }]}>
-                              {item.billAttachment?.type === 'pdf' ? '📄 Bill PDF' : '📷 Bill Photo'}
+                              {attachmentsLabel(transactionAttachments(item))}
                             </Text>
                           </View>
                         ) : null}

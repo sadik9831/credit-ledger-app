@@ -13,7 +13,7 @@ import {
   Pressable,
   Switch,
 } from 'react-native';
-import { useState, useEffect, useContext } from 'react';
+import { useState, useEffect, useContext, useRef } from 'react';
 import { useLocalSearchParams } from 'expo-router';
 import { db } from '../../firebaseConfig';
 import {
@@ -21,7 +21,6 @@ import {
   query,
   where,
   onSnapshot,
-  deleteDoc,
   doc,
   updateDoc,
   getDocs,
@@ -44,7 +43,14 @@ import {
   formatDateInputAsTyping,
 } from '../../utils/dateFilters';
 import { BillAttachment } from '../../utils/billAttachment';
-import { stageTransactionAttachment, deleteAttachment } from '../../utils/attachments';
+import {
+  stageTransactionAttachments,
+  deleteAttachment,
+  transactionAttachments,
+  transactionAttachmentIds,
+  attachmentsLabel,
+  MAX_BILL_FILES,
+} from '../../utils/attachments';
 import { saveInBackground, balanceEffect, previewPartyBalance } from '../../utils/offlineWrites';
 import { useIsOffline } from '../../utils/network';
 import { toTitleCase } from '../../utils/textFormatting';
@@ -56,10 +62,7 @@ import {
   type CreditAllocation,
   type PaymentResult,
 } from '../../utils/ledgerSync';
-import {
-  BillAttachmentPicker,
-  BillAttachmentViewer,
-} from '../../components/BillAttachmentSection';
+import { BillAttachmentPicker, BillAttachmentsViewer } from '../../components/BillAttachmentSection';
 import { useStockItems } from '../../hooks/useStockItems';
 import { useBackHandler } from '../../hooks/useBackHandler';
 import { StockLinesEditor } from '../../components/stock/StockLinesEditor';
@@ -75,11 +78,13 @@ import {
   cardBuyPrice,
   createStockItem,
   getStockLinesForRef,
+  billStockForBin,
   rememberBillNames,
-  removeStockLinesForRef,
   stageBuyPrices,
   stageStockLinesForRef,
 } from '../../utils/stockWrites';
+import { BIN_DAYS, binMoney, entryTitle, moveToBin, readBinRecord, type BinRecord } from '../../utils/recycleBin';
+import { PaidStatusBadge } from '../../components/PaidStatusBadge';
 import { billLineForItem, billLineInItemUnit, type ParsedBill } from '../../utils/billPdf';
 import { BillReadButtons } from '../../components/stock/BillReadButtons';
 import { BillPdfModal, type BillPdfResult } from '../../components/stock/BillPdfModal';
@@ -131,6 +136,8 @@ interface Transaction {
   grandTotal?: number;
   notes?: string;
   billAttachment?: BillAttachment | null;
+  /** Bill / proof files after the first (see utils/attachments) */
+  moreAttachments?: BillAttachment[] | null;
   invoicePhoto?: string;
   // Unique per-user vendor transaction number (VTN-0001), assigned by the ledger sync
   txnNo?: string;
@@ -176,7 +183,14 @@ export default function VendorsScreen() {
   const [showTransactionModal, setShowTransactionModal] = useState(false);
   const [viewingTransaction, setViewingTransaction] = useState<Transaction | null>(null);
   const [editingTransactionId, setEditingTransactionId] = useState<string | null>(null);
-  const [attachedBill, setAttachedBill] = useState<BillAttachment | null>(null);
+  const [attachedBills, setAttachedBills] = useState<BillAttachment[]>([]);
+  // The bill read with "Fill from the bill" goes first in the proof files; reading another bill replaces it
+  const readBillFile = useRef<BillAttachment | null>(null);
+  const keepReadBill = (bill: BillAttachment) => {
+    const previous = readBillFile.current;
+    readBillFile.current = bill;
+    setAttachedBills((list) => [bill, ...list.filter((b) => b !== previous)].slice(0, MAX_BILL_FILES));
+  };
 
   const [formData, setFormData] = useState({
     name: '',
@@ -201,7 +215,7 @@ export default function VendorsScreen() {
   const closeTransactionModal = () => {
     setShowTransactionModal(false);
     setEditingTransactionId(null);
-    setAttachedBill(null);
+    setAttachedBills([]);
     setTransactionData({ type: 'debit', amount: '', description: '', invoiceNo: '', date: formatDateToDMY() });
     setBillLines([]);
     setBillGst('18');
@@ -229,16 +243,18 @@ export default function VendorsScreen() {
     saveInBackground(updateDoc(doc(db, 'vendors', selectedVendor.id), { itemBills: on }), 'vendor');
   };
 
-  /** Items the vendor's bills added to stock go back out when the bill is deleted. */
-  const takeBillStockBack = (txs: { id: string; items?: TransactionLineItem[] }[]) => {
-    if (!user) return;
-    txs
-      .filter((t) => (t.items || []).some((line) => line.itemId))
-      .forEach((t) =>
-        removeStockLinesForRef(user.uid, t.id, stockById).catch((error) =>
-          console.warn('Stock not taken back for', t.id, error)
-        )
-      );
+  /**
+   * Entries being deleted, ready for the Recycle Bin: the entries, the stock lines their bills
+   * added (that stock goes back out), and their bill / proof files (kept until deleted for good).
+   */
+  const entriesForBin = async (entries: BinRecord[]) => {
+    const withStock = entries.filter((e) => (e.data.items || []).some((line: TransactionLineItem) => line.itemId));
+    const stock = user ? await billStockForBin(user.uid, withStock.map((e) => e.id), stockById) : { records: [], updates: [] };
+    return {
+      records: [...entries, ...stock.records],
+      updates: stock.updates,
+      attachmentIds: entries.flatMap((e) => transactionAttachmentIds(e.data)),
+    };
   };
 
   // ---- "Fill from the bill": the vendor's bill (PDF, or a photo of it) is read on the phone ----
@@ -514,14 +530,16 @@ export default function VendorsScreen() {
         ? doc(db, 'vendor_transactions', editingTransactionId)
         : doc(collection(db, 'vendor_transactions'));
       const batch = writeBatch(db);
-      const { bill: savedBill, replacedId } = stageTransactionAttachment(
+      const { bills: savedBills, removedIds } = stageTransactionAttachments(
         batch,
         user?.uid ?? '',
-        attachedBill,
-        original?.billAttachment,
+        attachedBills,
+        transactionAttachments(original),
         { collection: 'vendor_transactions', id: txRef.id }
       );
-      payload.billAttachment = savedBill;
+      // The first file in billAttachment (as always), any more in moreAttachments
+      payload.billAttachment = savedBills[0] ?? null;
+      const moreBills = savedBills.slice(1);
 
       // Items from the bill: listed on the transaction, and added to stock in the same batch
       const hadStockItems = (original?.items || []).some((line) => line.itemId);
@@ -576,6 +594,7 @@ export default function VendorsScreen() {
       if (editingTransactionId) {
         batch.update(txRef, {
           ...payload,
+          moreAttachments: moreBills.length ? moreBills : deleteField(),
           invoicePhoto: deleteField(),
           invoiceNo: trimmedInvoiceNo ? trimmedInvoiceNo : deleteField(),
           appliedToCredits: split ? split.appliedToCredits : deleteField(),
@@ -592,6 +611,7 @@ export default function VendorsScreen() {
           date: txDate,
           createdAt: now,
           ...payload,
+          ...(moreBills.length ? { moreAttachments: moreBills } : {}),
           ...(trimmedInvoiceNo ? { invoiceNo: trimmedInvoiceNo } : {}),
           ...(split
             ? {
@@ -603,7 +623,7 @@ export default function VendorsScreen() {
         });
       }
       saveInBackground(batch.commit(), 'transaction');
-      deleteAttachment(replacedId);
+      removedIds.forEach(deleteAttachment);
 
       // Vendor list balance updates straight away (offline too); the ledger sync confirms it online
       previewPartyBalance(VENDOR_LEDGER, vendorById(selectedVendor.id), {
@@ -630,12 +650,19 @@ export default function VendorsScreen() {
           }
           Alert.alert('Payment Recorded', `Settled against:\n${lines.join('\n')}`);
         } else {
-          Alert.alert('Success', savedBill ? 'Transaction recorded with bill proof' : 'Transaction recorded');
+          Alert.alert(
+            'Success',
+            savedBills.length > 1
+              ? `Transaction recorded with ${savedBills.length} bill / proof files`
+              : savedBills.length
+                ? 'Transaction recorded with bill proof'
+                : 'Transaction recorded'
+          );
         }
       }
 
       setTransactionData({ type: 'debit', amount: '', description: '', invoiceNo: '', date: formatDateToDMY() });
-      setAttachedBill(null);
+      setAttachedBills([]);
       setShowTransactionModal(false);
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : 'An error occurred';
@@ -706,26 +733,45 @@ export default function VendorsScreen() {
   };
 
   const deleteTransaction = (transactionId: string) => {
-    const doDelete = () => {
-      const txToDelete = transactions.find((t) => t.id === transactionId);
-      saveInBackground(deleteDoc(doc(db, 'vendor_transactions', transactionId)), 'deletion');
-      deleteAttachment(txToDelete?.billAttachment?.attachmentId);
-      // Items this bill added to stock go back out
-      if (txToDelete) takeBillStockBack([txToDelete]);
-      if (txToDelete) {
-        previewPartyBalance(VENDOR_LEDGER, vendorById(txToDelete.vendorId), {
-          balance: -balanceEffect(VENDOR_LEDGER, txToDelete),
+    // To the Recycle Bin, with the stock lines its bill added (that stock goes back out)
+    const doDelete = async () => {
+      if (!user) return;
+      try {
+        const entry = await readBinRecord('vendor_transactions', transactionId);
+        if (!entry) return;
+        const vendor = vendorById(entry.data.vendorId);
+        const parts = await entriesForBin([entry]);
+        moveToBin(
+          user.uid,
+          {
+            kind: 'vendor_entry',
+            title: entryTitle(entry.data),
+            detail: [vendor?.name, entry.data.txnNo, entry.data.invoiceNo, formatDate(entry.data.date)].filter(Boolean).join(' · '),
+            needs: entry.data.vendorId
+              ? { collection: 'vendors', id: entry.data.vendorId, label: vendor?.name || 'The vendor' }
+              : undefined,
+            attachmentIds: parts.attachmentIds,
+          },
+          parts.records,
+          parts.updates
+        );
+        previewPartyBalance(VENDOR_LEDGER, vendor, {
+          balance: -balanceEffect(VENDOR_LEDGER, entry.data),
           count: -1,
         });
+      } catch (error) {
+        console.error('Error deleting vendor transaction:', error);
+        Alert.alert('Not deleted', 'The transaction could not be deleted. Check the internet and try again.');
       }
     };
 
+    const question = `Delete this transaction? It stays in the Recycle Bin for ${BIN_DAYS} days, so it can be brought back.`;
     if (Platform.OS === 'web') {
-      if (window.confirm('Are you sure you want to delete this vendor transaction?')) {
+      if (window.confirm(question)) {
         doDelete();
       }
     } else {
-      Alert.alert('Delete Transaction', 'Are you sure you want to delete this transaction?', [
+      Alert.alert('Delete Transaction', question, [
         { text: 'Cancel', style: 'cancel' },
         { text: 'Delete', style: 'destructive', onPress: doDelete },
       ]);
@@ -764,17 +810,7 @@ export default function VendorsScreen() {
     );
     setBillGst(String(transaction.taxPercent ?? 18));
     setBillRatesIncludeGst(!!transaction.ratesIncludeGst);
-    setAttachedBill(
-      transaction.billAttachment ||
-        (transaction.invoicePhoto
-          ? {
-              type: 'image',
-              name: 'Bill_Photo.jpg',
-              data: transaction.invoicePhoto,
-              mimeType: 'image/jpeg',
-            }
-          : null)
-    );
+    setAttachedBills(transactionAttachments(transaction));
     setShowTransactionModal(true);
   };
 
@@ -787,28 +823,34 @@ export default function VendorsScreen() {
           where('vendorId', '==', vendorId)
         );
         const transSnapshot = await getDocs(transQuery);
+        const vendorRecord = await readBinRecord('vendors', vendorId);
+        if (!user || !vendorRecord) return;
 
-        // Delete transactions first (in batches of ≤450), then the vendor last, so a failure
-        // never leaves orphaned ledger entries. Writes are not awaited: offline they are saved
-        // on the phone and uploaded later.
-        const refs = transSnapshot.docs.map((d) => d.ref);
-        const commits: Promise<unknown>[] = [];
-        for (let i = 0; i < refs.length; i += 450) {
-          const batch = writeBatch(db);
-          refs.slice(i, i + 450).forEach((ref) => batch.delete(ref));
-          commits.push(batch.commit());
-        }
-        commits.push(deleteDoc(doc(db, 'vendors', vendorId)));
-        saveInBackground(Promise.all(commits), 'deletion');
-        // Bill files are removed separately (a missing file must not block the deletion)
-        transSnapshot.docs.forEach((d) => deleteAttachment(d.data().billAttachment?.attachmentId));
-        // Items its bills added to stock go back out
-        takeBillStockBack(transSnapshot.docs.map((d) => ({ id: d.id, items: d.data().items })));
+        // To the Recycle Bin as one entry: the transactions first, the vendor last (moveToBin keeps
+        // that order), so a failure never leaves ledger entries without their vendor. Writes are
+        // not awaited: offline they are saved on the phone and uploaded later.
+        const parts = await entriesForBin(
+          transSnapshot.docs.map((d) => ({ collection: 'vendor_transactions', id: d.id, data: d.data() as Record<string, any> }))
+        );
+        const balance = Number(vendorRecord.data.currentBalance) || 0;
+        moveToBin(
+          user.uid,
+          {
+            kind: 'vendor',
+            title: `Vendor: ${vendorName}`,
+            detail:
+              `${transSnapshot.size} ${transSnapshot.size === 1 ? 'entry' : 'entries'}` +
+              (balance ? ` · balance ${binMoney(balance)}` : ''),
+            attachmentIds: parts.attachmentIds,
+          },
+          [...parts.records, vendorRecord],
+          parts.updates
+        );
 
         if (selectedVendor?.id === vendorId) {
           setSelectedVendor(null);
         }
-        Alert.alert('Deleted', `${vendorName} and related records were deleted.`);
+        Alert.alert('Deleted', `${vendorName} and related records are in the Recycle Bin for ${BIN_DAYS} days.`);
       } catch (error) {
         console.error('Error deleting vendor:', error);
         Alert.alert('Error', 'Error deleting vendor');
@@ -816,13 +858,13 @@ export default function VendorsScreen() {
     };
 
     if (Platform.OS === 'web') {
-      if (window.confirm(`Delete ${vendorName} and all records? This cannot be undone.`)) {
+      if (window.confirm(`Delete ${vendorName} and all records? They stay in the Recycle Bin for ${BIN_DAYS} days.`)) {
         doDelete();
       }
     } else {
       Alert.alert(
         'Delete Vendor',
-        `Delete ${vendorName} and all associated records? This cannot be undone.`,
+        `Delete ${vendorName} and all associated records? They stay in the Recycle Bin for ${BIN_DAYS} days.`,
         [
           { text: 'Cancel', style: 'cancel' },
           { text: 'Delete', style: 'destructive', onPress: doDelete },
@@ -966,7 +1008,7 @@ export default function VendorsScreen() {
               style={[styles.toolBtn, { backgroundColor: colors.secondary }]}
               onPress={() => {
                 setEditingTransactionId(null);
-                setAttachedBill(null);
+                setAttachedBills([]);
                 setTransactionData({ type: 'debit', amount: '', description: '', invoiceNo: '', date: formatDateToDMY() });
                 setShowTransactionModal(true);
               }}
@@ -1059,10 +1101,10 @@ export default function VendorsScreen() {
                             <Text style={[styles.invoicePillText, { color: colors.primary }]}>🧾 {item.invoiceNo}</Text>
                           </View>
                         ) : null}
-                        {item.billAttachment || item.invoicePhoto ? (
+                        {transactionAttachments(item).length ? (
                           <View style={[styles.invoicePill, { backgroundColor: isDark ? '#064E3B' : '#DCFCE7' }]}>
                             <Text style={[styles.invoicePillText, { color: '#15803D' }]}>
-                              {item.billAttachment?.type === 'pdf' ? '📄 Bill PDF' : '📷 Bill Photo'}
+                              {attachmentsLabel(transactionAttachments(item))}
                             </Text>
                           </View>
                         ) : null}
@@ -1072,31 +1114,23 @@ export default function VendorsScreen() {
                         {item.type === 'debit' ? 'Purchase (Payable)' : 'Payment Made'}
                       </Text>
                     </View>
-                    <Text
-                      style={[
-                        styles.transactionAmount,
-                        {
-                          color:
-                            item.type === 'debit' ? colors.accent : colors.purple,
-                        },
-                      ]}
-                    >
-                      {item.type === 'debit' ? '+' : '-'} ₹ {item.amount.toLocaleString('en-IN')}
-                    </Text>
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    style={[
-                      styles.deleteButtonRed,
-                      {
-                        backgroundColor: colors.dangerBg,
-                        borderColor: colors.dangerBorder,
-                      },
-                    ]}
-                    onPress={() => deleteTransaction(item.id)}
-                    activeOpacity={0.6}
-                  >
-                    <Text style={[styles.deleteButtonRedText, { color: colors.danger }]}>✕</Text>
+                    <View style={{ alignItems: 'flex-end' }}>
+                      <Text
+                        style={[
+                          styles.transactionAmount,
+                          {
+                            color:
+                              item.type === 'debit' ? colors.accent : colors.purple,
+                          },
+                        ]}
+                      >
+                        {item.type === 'debit' ? '+' : '-'} ₹ {item.amount.toLocaleString('en-IN')}
+                      </Text>
+                      {/* 🔴 pending · 🟡 partial · 🟢 cleared (delete is inside the transaction) */}
+                      {item.type === 'debit' ? (
+                        <PaidStatusBadge amount={item.amount} remaining={vendorLedger.remaining[item.id]} isDark={isDark} />
+                      ) : null}
+                    </View>
                   </TouchableOpacity>
                 </View>
               ))
@@ -1446,18 +1480,8 @@ export default function VendorsScreen() {
                     ) : null}
 
                     {/* Attached Bill / Verification Proof */}
-                    <BillAttachmentViewer
-                      attachment={
-                        viewingTransaction.billAttachment ||
-                        (viewingTransaction.invoicePhoto
-                          ? {
-                              type: 'image',
-                              name: 'Bill_Photo.jpg',
-                              data: viewingTransaction.invoicePhoto,
-                              mimeType: 'image/jpeg',
-                            }
-                          : null)
-                      }
+                    <BillAttachmentsViewer
+                      attachments={transactionAttachments(viewingTransaction)}
                       colors={colors}
                       isDark={isDark}
                     />
@@ -1646,7 +1670,7 @@ export default function VendorsScreen() {
                     <Text style={{ fontSize: 13, fontWeight: '700', color: colors.text, marginBottom: 6 }}>Fill from the bill</Text>
                     <BillReadButtons
                       onRead={(bill, from) => setParsedBill({ bill, fromPhoto: from === 'photo' })}
-                      onAttachment={setAttachedBill}
+                      onAttachment={keepReadBill}
                       hint="Bill no, date, items and GST are filled in. A PDF from the vendor's billing software reads best."
                     />
                   </>
@@ -1802,8 +1826,8 @@ export default function VendorsScreen() {
 
                 {/* Optional Bill Attachment Picker */}
                 <BillAttachmentPicker
-                  attachment={attachedBill}
-                  onAttachmentChange={setAttachedBill}
+                  attachments={attachedBills}
+                  onAttachmentsChange={setAttachedBills}
                   colors={colors}
                   isDark={isDark}
                 />

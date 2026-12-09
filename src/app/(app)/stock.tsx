@@ -35,7 +35,6 @@ import {
   createStockItem,
   createStockItems,
   createStockItemsWithCounts,
-  deleteStockItem,
   deleteStockItems,
   rememberBillNames,
   saveStockCounts,
@@ -56,6 +55,7 @@ import { ItemFormModal } from '../../components/stock/ItemFormModal';
 import { StartFromInvoicesModal } from '../../components/stock/StartFromInvoicesModal';
 import { StatusPill } from '../../components/stock/StatusPill';
 import { confirmAction, showMessage } from '../../utils/dialogs';
+import { BIN_DAYS } from '../../utils/recycleBin';
 import { useBackHandler } from '../../hooks/useBackHandler';
 
 const ALL = 'All';
@@ -176,7 +176,7 @@ export default function StockScreen() {
     const names = checkedItems.slice(0, 5).map((i) => `• ${i.name}`).join('\n') + (n > 5 ? `\n… and ${n - 5} more` : '');
     confirmAction(
       `Delete ${n} item${n === 1 ? '' : 's'}?`,
-      `${names}\n\nTheir stock lines are deleted too. This cannot be undone.`,
+      `${names}\n\nTheir stock lines go too. You can bring them back from the Recycle Bin for ${BIN_DAYS} days.`,
       'Delete',
       () => {
         const ids = checkedItems.map((i) => i.id);
@@ -242,10 +242,13 @@ export default function StockScreen() {
   const askDeleteItem = (item: StockItem, moves: StockMove[]) => {
     confirmAction(
       'Delete item?',
-      `"${item.name}" and its ${moves.length} stock line${moves.length === 1 ? '' : 's'} will be deleted.`,
+      `"${item.name}" and its ${moves.length} stock line${moves.length === 1 ? '' : 's'} go to the Recycle Bin (kept ${BIN_DAYS} days).`,
       'Delete',
       () => {
-        deleteStockItem(item.id, moves);
+        if (!user) return;
+        deleteStockItems(user.uid, [item.id]).catch((error) =>
+          showMessage('Not deleted', `The item could not be deleted. Check the internet and try again.\n\n${error?.message ?? error}`)
+        );
         setForm(null);
         setSelectedId(null);
       },

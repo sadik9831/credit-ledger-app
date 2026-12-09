@@ -164,6 +164,13 @@ async function getOwnDoc(ref) {
   }
 }
 
+/** Ids of an entry's stored files: billAttachment, plus moreAttachments added in the app */
+function entryAttachmentIds(entry) {
+  if (!entry) return [];
+  const more = Array.isArray(entry.moreAttachments) ? entry.moreAttachments : [];
+  return [entry.billAttachment, ...more].map((file) => file && file.attachmentId).filter(Boolean);
+}
+
 /** Deletes a stored PDF in the background; never blocks or throws (the app does the same). */
 function deleteAttachmentLater(attachmentId) {
   if (!attachmentId) return;
@@ -766,8 +773,40 @@ async function deleteInvoice(invoiceId) {
     }
   }
 
+  // Kept in the app's Recycle Bin for 30 days (restored from the app, see src/utils/recycleBin.ts):
+  // a copy of every deleted record, in the same batch as the delete. The PDF and proof files stay
+  // until the bin entry is deleted for good.
+  const binRef = doc(collection(db, 'recycle_bin'));
+  const kept = [
+    ['invoices', invoice],
+    ...(credit ? [['transactions', credit]] : []),
+    ...(payment ? [['transactions', payment]] : []),
+    ...oldMoves.map((m) => ['stock_moves', m]),
+  ];
+  kept.forEach(([collectionName, { id, ...data }], order) => {
+    batch.set(doc(collection(db, 'recycle_bin_items')), { userId, binId: binRef.id, collection: collectionName, docId: id, order, data });
+  });
+  const needsCustomerId = (credit || payment) ? ledgerCustomerId : invoice.customerId;
+  const attachmentIds = [...entryAttachmentIds(credit), ...entryAttachmentIds(payment)];
+  batch.set(binRef, {
+    userId,
+    kind: 'invoice',
+    title: `GST invoice ${invoice.invoiceNo}`,
+    detail: [
+      invoice.customerName,
+      `₹${round2(invoice.totalAfterTax).toLocaleString('en-IN')}`,
+      String(invoice.invoiceDate || '').split('-').reverse().join('/'),
+    ]
+      .filter(Boolean)
+      .join(' · '),
+    ...(needsCustomerId ? { needs: { collection: 'customers', id: needsCustomerId, label: invoice.customerName || 'The customer' } } : {}),
+    ...(invoice.invoiceNo ? { invoiceNo: invoice.invoiceNo } : {}),
+    ...(attachmentIds.length ? { attachmentIds } : {}),
+    count: kept.length,
+    deletedAt: new Date(),
+  });
+
   await confirmed(batch.commit());
-  deleteAttachmentLater(credit?.billAttachment?.attachmentId);
 }
 
 // ---------------------------------------------------------------------------------------------

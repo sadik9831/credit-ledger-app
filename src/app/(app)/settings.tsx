@@ -18,6 +18,20 @@ import { auth, db } from '../../firebaseConfig';
 import { collection, query, where, getDocs } from '../../firebase/firestore';
 import { router } from 'expo-router';
 import { exportMultiSheetExcel, exportJSON } from '../../utils/pdfExport';
+import {
+  MOVE_LABELS,
+  STOCK_ITEMS,
+  STOCK_MOVES,
+  formatStock,
+  itemCost,
+  sellUnitLabel,
+  sortMovesOldestFirst,
+  unitShort,
+  type StockItem,
+  type StockMove,
+} from '../../utils/stock';
+import { COUNTER_SALES } from '../../utils/stockWrites';
+import { attachmentsSummary } from '../../utils/attachments';
 import { formatDate, formatDateForFileName, formatDateTime } from '../../utils/dateFilters';
 import * as Updates from 'expo-updates';
 import Constants from 'expo-constants';
@@ -53,11 +67,19 @@ export default function SettingsScreen() {
   const fetchAllUserData = async () => {
     if (!user?.uid) throw new Error('User not authenticated');
 
-    const [custSnap, transSnap, vendSnap, vTransSnap] = await Promise.all([
-      getDocs(query(collection(db, 'customers'), where('userId', '==', user.uid))),
-      getDocs(query(collection(db, 'transactions'), where('userId', '==', user.uid))),
-      getDocs(query(collection(db, 'vendors'), where('userId', '==', user.uid))),
-      getDocs(query(collection(db, 'vendor_transactions'), where('userId', '==', user.uid))),
+    const own = (name: string) => getDocs(query(collection(db, name), where('userId', '==', user.uid)));
+    const rows = (snap: Awaited<ReturnType<typeof own>>) => snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
+    const [custSnap, transSnap, vendSnap, vTransSnap, invSnap, quickSnap, itemSnap, moveSnap, counterSnap] = await Promise.all([
+      own('customers'),
+      own('transactions'),
+      own('vendors'),
+      own('vendor_transactions'),
+      // GST invoices (website), quick payments, stock and counter sales: the backup has everything
+      own('invoices'),
+      own('quick_payments'),
+      own(STOCK_ITEMS),
+      own(STOCK_MOVES),
+      own(COUNTER_SALES),
     ]);
 
     const customers: any[] = [];
@@ -93,6 +115,11 @@ export default function SettingsScreen() {
       vendors,
       vendorMap,
       vendorTransactions,
+      invoices: rows(invSnap),
+      quickPayments: rows(quickSnap),
+      stockItems: rows(itemSnap) as StockItem[],
+      stockMoves: rows(moveSnap) as StockMove[],
+      counterSales: rows(counterSnap),
     };
   };
 
@@ -118,7 +145,7 @@ export default function SettingsScreen() {
         (t.type || 'credit').toUpperCase(),
         t.amount || 0,
         t.description || '—',
-        t.billAttachment || t.invoicePhoto ? 'Yes' : 'No',
+        attachmentsSummary(t),
       ]);
 
       const vendorRows = data.vendors.map((v, idx) => [
@@ -138,7 +165,80 @@ export default function SettingsScreen() {
         (vt.type || 'debit').toUpperCase(),
         vt.amount || 0,
         vt.description || '—',
-        vt.billAttachment || vt.invoicePhoto ? 'Yes' : 'No',
+        attachmentsSummary(vt),
+      ]);
+
+      // "2026-12-05" → "05/12/2026"
+      const dmy = (iso?: string) => (/^\d{4}-\d{2}-\d{2}$/.test(iso || '') ? iso!.split('-').reverse().join('/') : iso || '—');
+
+      const invoiceRows = [...data.invoices]
+        .sort((a, b) => String(a.invoiceDate).localeCompare(String(b.invoiceDate)) || (Number(a.seq) || 0) - (Number(b.seq) || 0))
+        .map((inv, idx) => [
+          idx + 1,
+          dmy(inv.invoiceDate),
+          inv.invoiceNo || '—',
+          inv.customerName || '—',
+          inv.customerGstin || '—',
+          (inv.items || []).map((it: any) => `${it.name} × ${it.qty}${it.unitLabel ? ` ${it.unitLabel}` : ''}`).join('; ') || '—',
+          inv.amountAfterDiscount ?? inv.amountBeforeTax ?? 0,
+          inv.totalTax ?? 0,
+          inv.totalAfterTax ?? 0,
+        ]);
+
+      const itemsById = new Map(data.stockItems.map((i) => [i.id, i]));
+      const stockItemRows = [...data.stockItems]
+        .sort((a, b) => String(a.name).localeCompare(String(b.name), 'en', { numeric: true, sensitivity: 'base' }))
+        .map((i, idx) => [
+          idx + 1,
+          i.name || '—',
+          i.group || '—',
+          i.isService ? 'Service' : formatStock(i.stock, i),
+          i.isService ? '' : Number(i.stock) || 0,
+          unitShort(i.unit),
+          i.isService ? '' : itemCost(i) || '',
+          i.sellPrice || '',
+          i.isService ? '' : sellUnitLabel(i),
+          i.gstRate ?? 18,
+          i.hsn || '',
+          i.rack || '',
+          i.minStock || '',
+          i.brand || '',
+          i.partNo || '',
+          i.size || '',
+        ]);
+
+      const stockMoveRows = sortMovesOldestFirst(data.stockMoves).map((m, idx) => {
+        const item = itemsById.get(m.itemId);
+        return [
+          idx + 1,
+          formatDate(m.date || m.createdAt),
+          item?.name || 'Deleted item',
+          MOVE_LABELS[m.type] ?? m.type,
+          Number(m.qty) || 0,
+          unitShort(item?.unit),
+          m.unitCost || m.unitPrice || '',
+          m.refLabel || '',
+          [m.reason, m.note].filter(Boolean).join(' · '),
+        ];
+      });
+
+      const counterRows = [...data.counterSales]
+        .sort((a, b) => String(a.day).localeCompare(String(b.day)))
+        .map((c, idx) => [
+          idx + 1,
+          dmy(c.day),
+          (c.items || []).map((l: any) => `${l.name} × ${l.quantity} ${l.unit || ''}`.trim()).join('; ') || '—',
+          c.total || 0,
+          c.paidBy === 'upi' ? 'UPI' : 'Cash',
+        ]);
+
+      const quickRows = data.quickPayments.map((q, idx) => [
+        idx + 1,
+        formatDate(q.date || q.createdAt),
+        q.customerName || data.customerMap[q.customerId] || 'Customer',
+        (q.type || 'payment').toUpperCase(),
+        q.amount || 0,
+        q.description || '—',
       ]);
 
       const profileRows = [
@@ -153,6 +253,11 @@ export default function SettingsScreen() {
         ['Total Customer Transactions', data.transactions.length],
         ['Total Vendors', data.vendors.length],
         ['Total Vendor Transactions', data.vendorTransactions.length],
+        ['Total GST Invoices', data.invoices.length],
+        ['Total Quick Payments', data.quickPayments.length],
+        ['Total Stock Items', data.stockItems.length],
+        ['Total Stock History Lines', data.stockMoves.length],
+        ['Total Counter Sales', data.counterSales.length],
         ['Backup Timestamp', formatDateTime()],
       ];
 
@@ -176,6 +281,34 @@ export default function SettingsScreen() {
           name: 'Vendor Transactions',
           headers: ['#', 'Date', 'Vendor Name', 'Bill / Inv No', 'Type', 'Amount (INR)', 'Description', 'Has Attached Bill'],
           rows: vTransRows,
+        },
+        {
+          name: 'GST Invoices',
+          headers: ['#', 'Date', 'Invoice No', 'Customer', 'GSTIN', 'Items', 'Taxable (INR)', 'GST (INR)', 'Total (INR)'],
+          rows: invoiceRows,
+        },
+        {
+          name: 'Quick Payments',
+          headers: ['#', 'Date', 'Customer Name', 'Type', 'Amount (INR)', 'Description'],
+          rows: quickRows,
+        },
+        {
+          name: 'Stock Items',
+          headers: [
+            '#', 'Item', 'Group', 'In Stock', 'Stock (own unit)', 'Unit', 'Buying Cost per Unit (before GST)',
+            'Selling Price', 'Sold Per', 'GST %', 'HSN', 'Rack', 'Low Stock Alert (own unit)', 'Brand', 'Part No', 'Size',
+          ],
+          rows: stockItemRows,
+        },
+        {
+          name: 'Stock History',
+          headers: ['#', 'Date', 'Item', 'Type', 'Quantity (+ in / − out)', 'Unit', 'Price per Unit', 'Bill', 'Reason / Note'],
+          rows: stockMoveRows,
+        },
+        {
+          name: 'Counter Sales',
+          headers: ['#', 'Day', 'Items', 'Total (INR)', 'Paid By'],
+          rows: counterRows,
         },
         {
           name: 'Business Profile',
@@ -216,6 +349,11 @@ export default function SettingsScreen() {
         customerTransactions: data.transactions,
         vendors: data.vendors,
         vendorTransactions: data.vendorTransactions,
+        gstInvoices: data.invoices,
+        quickPayments: data.quickPayments,
+        stockItems: data.stockItems,
+        stockMoves: data.stockMoves,
+        counterSales: data.counterSales,
         attachments,
       };
 
@@ -822,7 +960,9 @@ export default function SettingsScreen() {
                 <Text style={[styles.infoSectionText, { color: colors.textSecondary }]}>
                   • <Text style={{ fontWeight: 'bold', color: colors.text }}>Zero Data Loss</Text>: If your phone is lost, stolen, damaged, or replaced, simply install the app on your new phone and sign in with <Text style={{ fontWeight: 'bold', color: colors.primary }}>{user?.email}</Text>. 100% of your records immediately restore.
                   {'\n\n'}
-                  • <Text style={{ fontWeight: 'bold', color: colors.text }}>Manual Offline Backup</Text>: Tap &quot;Full Excel Backup&quot; anytime to download a multi-sheet spreadsheet containing your entire business ledger to your device or Google Drive.
+                  • <Text style={{ fontWeight: 'bold', color: colors.text }}>Manual Offline Backup</Text>: Tap &quot;Full Excel Backup&quot; anytime to download a multi-sheet spreadsheet containing your entire business ledger (customers, vendors, GST invoices, stock and counter sales) to your device or Google Drive.
+                  {'\n\n'}
+                  • <Text style={{ fontWeight: 'bold', color: colors.text }}>Deleted things go to the Recycle Bin</Text> (menu → 🗑️ Recycle Bin) for 30 days and can be restored from there; after that they are removed for good. Still save a backup once a week.
                 </Text>
               </View>
 

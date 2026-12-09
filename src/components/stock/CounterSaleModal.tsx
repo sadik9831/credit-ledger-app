@@ -8,6 +8,7 @@ import { useStockItems } from '../../hooks/useStockItems';
 import { formatRupees, lineFigures, round2, type EditableStockLine } from '../../utils/stock';
 import { COUNTER_SALES, dayKey, deleteCounterSale, saveCounterSale, type CounterSaleLine } from '../../utils/stockWrites';
 import { confirmAction, showMessage } from '../../utils/dialogs';
+import { BIN_DAYS } from '../../utils/recycleBin';
 import { StockLinesEditor } from './StockLinesEditor';
 import { stockStyles as s } from './stockStyles';
 
@@ -80,7 +81,7 @@ export function CounterSaleModal({ userId, onClose }: Props) {
   const askDelete = (sale: CounterSale) =>
     confirmAction(
       'Delete this counter sale?',
-      `${formatRupees(sale.total)} at ${timeText(sale.date)}\n${(sale.items || []).map((i) => `• ${i.name}`).join('\n')}\n\nIts items come back into stock.`,
+      `${formatRupees(sale.total)} at ${timeText(sale.date)}\n${(sale.items || []).map((i) => `• ${i.name}`).join('\n')}\n\nIts items come back into stock. The sale stays in the Recycle Bin for ${BIN_DAYS} days.`,
       'Delete',
       () => {
         deleteCounterSale(userId, sale.id, stockById).catch((error) =>

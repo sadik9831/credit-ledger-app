@@ -30,7 +30,9 @@ yarn-error.*
 .DS_Store
 *.pem
 
-# local env files
+# local env files (keys and passwords never go to GitHub)
+.env
+.env.*
 .env*.local
 
 # typescript

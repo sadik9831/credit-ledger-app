@@ -28,6 +28,7 @@ import {
 } from '../../utils/stock';
 import { addStockMove, deleteStockMove } from '../../utils/stockWrites';
 import { confirmAction, showMessage } from '../../utils/dialogs';
+import { BIN_DAYS } from '../../utils/recycleBin';
 import { StatusPill } from './StatusPill';
 import { StockMoveModal, type MoveKind } from './StockMoveModal';
 
@@ -91,9 +92,12 @@ export function ItemDetailsView({ item, userId, onBack, onEdit }: Props) {
     }
     confirmAction(
       'Delete this line?',
-      `${what}\n\nThe stock changes back by the same amount.`,
+      `${what}\n\nThe stock changes back by the same amount. The line stays in the Recycle Bin for ${BIN_DAYS} days.`,
       'Delete',
-      () => deleteStockMove(item, m),
+      () =>
+        deleteStockMove(userId, item, m).catch((error) =>
+          showMessage('Not deleted', `The line could not be deleted. Check the internet and try again.\n\n${error?.message ?? error}`)
+        ),
       true
     );
   };

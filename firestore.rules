@@ -92,6 +92,20 @@ service cloud.firestore {
       allow update: if ownsExisting() && ownsIncoming();
     }
 
+    // Recycle Bin (src/utils/recycleBin.ts): one entry per delete, and a copy of each deleted
+    // record. Kept 30 days, restorable until then.
+    match /recycle_bin/{id} {
+      allow read, delete: if ownsExisting();
+      allow create: if ownsIncoming();
+      allow update: if ownsExisting() && ownsIncoming();
+    }
+
+    match /recycle_bin_items/{id} {
+      allow read, delete: if ownsExisting();
+      allow create: if ownsIncoming();
+      allow update: if ownsExisting() && ownsIncoming();
+    }
+
     // Business profile: one document per user, keyed by their uid
     match /user_profiles/{uid} {
       allow read, write: if signedIn() && request.auth.uid == uid;

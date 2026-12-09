@@ -15,64 +15,47 @@ import {
   BillAttachment,
   formatFileSize,
   pickBillFromCamera,
-  pickBillFromLibrary,
-  pickBillFromDocument,
+  pickBillsFromLibrary,
+  pickBillsFromDocument,
   openOrShareBillAttachment,
   previewBillPdf,
 } from '../utils/billAttachment';
-import { useResolvedAttachment } from '../utils/attachments';
+import { MAX_BILL_FILES, useResolvedAttachment } from '../utils/attachments';
 
 interface BillAttachmentPickerProps {
-  attachment: BillAttachment | null;
-  onAttachmentChange: (attachment: BillAttachment | null) => void;
+  /** The entry's files, in order (a saved one carries only a reference until it is loaded) */
+  attachments: BillAttachment[];
+  onAttachmentsChange: (attachments: BillAttachment[]) => void;
   colors: any;
   isDark: boolean;
 }
 
-export function BillAttachmentPicker({
-  attachment: rawAttachment,
-  onAttachmentChange,
-  colors,
-  isDark,
-}: BillAttachmentPickerProps) {
+/**
+ * "Bill / Receipt Proof" in the entry form: up to MAX_BILL_FILES photos / PDFs. Camera adds one
+ * photo at a time; Gallery and PDF can pick several at once. Each file has its own ✕.
+ */
+export function BillAttachmentPicker({ attachments, onAttachmentsChange, colors }: BillAttachmentPickerProps) {
   const [loading, setLoading] = useState(false);
-  // A saved bill only carries a reference; download the file to show its thumbnail
-  const { attachment, loading: downloading } = useResolvedAttachment(rawAttachment);
-  const [fullscreenVisible, setFullscreenVisible] = useState(false);
+  const room = MAX_BILL_FILES - attachments.length;
 
-  const handleCamera = async () => {
+  const add = async (pick: () => Promise<BillAttachment[]>) => {
     setLoading(true);
     try {
-      const result = await pickBillFromCamera();
-      if (result) onAttachmentChange(result);
+      const picked = await pick();
+      if (picked.length) onAttachmentsChange([...attachments, ...picked].slice(0, MAX_BILL_FILES));
     } finally {
       setLoading(false);
     }
   };
 
-  const handleGallery = async () => {
-    setLoading(true);
-    try {
-      const result = await pickBillFromLibrary();
-      if (result) onAttachmentChange(result);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleDocument = async () => {
-    setLoading(true);
-    try {
-      const result = await pickBillFromDocument();
-      if (result) onAttachmentChange(result);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleRemove = () => {
-    onAttachmentChange(null);
-  };
+  const handleCamera = () =>
+    add(async () => {
+      const photo = await pickBillFromCamera();
+      return photo ? [photo] : [];
+    });
+  const handleGallery = () => add(() => pickBillsFromLibrary(room));
+  const handleDocument = () => add(() => pickBillsFromDocument(room));
+  const removeAt = (index: number) => onAttachmentsChange(attachments.filter((_, i) => i !== index));
 
   return (
     <View style={[styles.container, { borderColor: colors.border, backgroundColor: colors.surfaceSecondary }]}>
@@ -80,114 +63,169 @@ export function BillAttachmentPicker({
         <View style={{ flex: 1 }}>
           <Text style={[styles.title, { color: colors.text }]}>📎 Bill / Receipt Proof</Text>
           <Text style={[styles.subtitle, { color: colors.textSecondary }]}>
-            Optional &bull; Snap photo, choose from gallery, or attach PDF
+            {attachments.length === 0
+              ? 'Optional • Snap a photo, or pick photos / PDFs (several at once)'
+              : `${attachments.length} ${attachments.length === 1 ? 'file' : 'files'} attached • ✕ removes one`}
           </Text>
         </View>
-        {attachment && (
-          <TouchableOpacity onPress={handleRemove} style={styles.removeBtn}>
-            <Text style={styles.removeBtnText}>✕ Remove</Text>
-          </TouchableOpacity>
-        )}
       </View>
 
-      {loading || downloading ? (
+      {attachments.map((attachment, index) => (
+        <AttachedFileRow
+          key={attachment.attachmentId ?? `new-${index}-${attachment.name}`}
+          attachment={attachment}
+          onRemove={() => removeAt(index)}
+          colors={colors}
+        />
+      ))}
+
+      {loading ? (
         <View style={styles.loadingBox}>
           <ActivityIndicator size="small" color={colors.primary} />
-          <Text style={[styles.loadingText, { color: colors.textSecondary }]}>
-            {downloading ? 'Loading saved bill...' : 'Processing bill file...'}
-          </Text>
+          <Text style={[styles.loadingText, { color: colors.textSecondary }]}>Processing bill files...</Text>
         </View>
-      ) : attachment ? (
-        <View style={[styles.attachedCard, { borderColor: colors.border, backgroundColor: colors.surface }]}>
-          {attachment.type === 'image' ? (
+      ) : room > 0 ? (
+        <>
+          {attachments.length > 0 ? (
+            <Text style={[styles.addMoreLabel, { color: colors.textSecondary }]}>➕ Add more</Text>
+          ) : null}
+          <View style={styles.buttonsRow}>
             <TouchableOpacity
-              style={styles.attachedImageRow}
-              onPress={() => setFullscreenVisible(true)}
-              activeOpacity={0.8}
+              style={[styles.pickBtn, { backgroundColor: colors.surface, borderColor: colors.border }]}
+              onPress={handleCamera}
+              activeOpacity={0.7}
             >
-              <Image source={{ uri: attachment.data }} style={styles.thumbnail} resizeMode="cover" />
-              <View style={styles.attachedDetails}>
-                <View style={styles.badgeRow}>
-                  <View style={[styles.typeBadge, { backgroundColor: '#DCFCE7' }]}>
-                    <Text style={[styles.typeBadgeText, { color: '#15803D' }]}>📷 Photo Attached</Text>
-                  </View>
-                  {attachment.size ? (
-                    <Text style={[styles.fileSizeText, { color: colors.textSecondary }]}>
-                      {formatFileSize(attachment.size)}
-                    </Text>
-                  ) : null}
-                </View>
-                <Text style={[styles.fileName, { color: colors.text }]} numberOfLines={1}>
-                  {attachment.name}
-                </Text>
-                <Text style={[styles.tapHint, { color: colors.primary }]}>🔍 Tap to preview full photo</Text>
-              </View>
+              <Text style={styles.pickBtnIcon}>📸</Text>
+              <Text style={[styles.pickBtnText, { color: colors.text }]}>Camera</Text>
+              <Text style={[styles.pickBtnSub, { color: colors.textSecondary }]}>Snap bill</Text>
             </TouchableOpacity>
-          ) : (
-            <View style={styles.attachedDocRow}>
-              <View style={[styles.pdfIconBox, { backgroundColor: '#FEE2E2' }]}>
-                <Text style={styles.pdfIconText}>📄 PDF</Text>
-              </View>
-              <View style={styles.attachedDetails}>
-                <Text style={[styles.fileName, { color: colors.text }]} numberOfLines={1}>
-                  {attachment.name}
-                </Text>
-                <Text style={[styles.fileSizeText, { color: colors.textSecondary }]}>
-                  {formatFileSize(attachment.size) || 'PDF Document'}
-                </Text>
-                <TouchableOpacity
-                  style={[styles.smallActionBtn, { backgroundColor: colors.primary }]}
-                  onPress={() => previewBillPdf(attachment)}
-                >
-                  <Text style={styles.smallActionBtnText}>👁️ View / Verify PDF</Text>
-                </TouchableOpacity>
-              </View>
-            </View>
-          )}
 
-          {/* Fullscreen Modal if image */}
-          {attachment.type === 'image' && (
-            <BillFullscreenModal
-              visible={fullscreenVisible}
-              attachment={attachment}
-              onClose={() => setFullscreenVisible(false)}
-            />
-          )}
-        </View>
+            <TouchableOpacity
+              style={[styles.pickBtn, { backgroundColor: colors.surface, borderColor: colors.border }]}
+              onPress={handleGallery}
+              activeOpacity={0.7}
+            >
+              <Text style={styles.pickBtnIcon}>🖼️</Text>
+              <Text style={[styles.pickBtnText, { color: colors.text }]}>Gallery</Text>
+              <Text style={[styles.pickBtnSub, { color: colors.textSecondary }]}>
+                {room > 1 ? 'Pick photos' : 'Pick photo'}
+              </Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[styles.pickBtn, { backgroundColor: colors.surface, borderColor: colors.border }]}
+              onPress={handleDocument}
+              activeOpacity={0.7}
+            >
+              <Text style={styles.pickBtnIcon}>📄</Text>
+              <Text style={[styles.pickBtnText, { color: colors.text }]}>PDF Bill</Text>
+              <Text style={[styles.pickBtnSub, { color: colors.textSecondary }]}>
+                {room > 1 ? 'Pick files' : 'Document'}
+              </Text>
+            </TouchableOpacity>
+          </View>
+        </>
       ) : (
-        <View style={styles.buttonsRow}>
-          <TouchableOpacity
-            style={[styles.pickBtn, { backgroundColor: colors.surface, borderColor: colors.border }]}
-            onPress={handleCamera}
-            activeOpacity={0.7}
-          >
-            <Text style={styles.pickBtnIcon}>📸</Text>
-            <Text style={[styles.pickBtnText, { color: colors.text }]}>Camera</Text>
-            <Text style={[styles.pickBtnSub, { color: colors.textSecondary }]}>Snap bill</Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={[styles.pickBtn, { backgroundColor: colors.surface, borderColor: colors.border }]}
-            onPress={handleGallery}
-            activeOpacity={0.7}
-          >
-            <Text style={styles.pickBtnIcon}>🖼️</Text>
-            <Text style={[styles.pickBtnText, { color: colors.text }]}>Gallery</Text>
-            <Text style={[styles.pickBtnSub, { color: colors.textSecondary }]}>Pick photo</Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={[styles.pickBtn, { backgroundColor: colors.surface, borderColor: colors.border }]}
-            onPress={handleDocument}
-            activeOpacity={0.7}
-          >
-            <Text style={styles.pickBtnIcon}>📄</Text>
-            <Text style={[styles.pickBtnText, { color: colors.text }]}>PDF Bill</Text>
-            <Text style={[styles.pickBtnSub, { color: colors.textSecondary }]}>Document</Text>
-          </TouchableOpacity>
-        </View>
+        <Text style={[styles.fullText, { color: colors.textSecondary }]}>
+          {MAX_BILL_FILES} files is the most one entry can keep. Remove one to add another.
+        </Text>
       )}
     </View>
+  );
+}
+
+/** One file in the entry form: thumbnail / PDF icon, name and size; tap to check it, ✕ to remove */
+function AttachedFileRow({
+  attachment: rawAttachment,
+  onRemove,
+  colors,
+}: {
+  attachment: BillAttachment;
+  onRemove: () => void;
+  colors: any;
+}) {
+  // A saved bill only carries a reference; download the file to show its thumbnail
+  const { attachment, loading, failed } = useResolvedAttachment(rawAttachment);
+  const [fullscreenVisible, setFullscreenVisible] = useState(false);
+  if (!attachment) return null;
+
+  const ready = !!attachment.data;
+  const isPdf = attachment.type === 'pdf';
+  const open = () => {
+    if (!ready) return;
+    if (isPdf) previewBillPdf(attachment);
+    else setFullscreenVisible(true);
+  };
+
+  return (
+    <View style={[styles.attachedCard, { borderColor: colors.border, backgroundColor: colors.surface }]}>
+      <TouchableOpacity style={styles.attachedRow} onPress={open} activeOpacity={0.8} disabled={!ready}>
+        {!isPdf && ready ? (
+          <Image source={{ uri: attachment.data }} style={styles.thumbnail} resizeMode="cover" />
+        ) : (
+          <View style={[styles.pdfIconBox, { backgroundColor: isPdf ? '#FEE2E2' : colors.surfaceSecondary }]}>
+            {loading ? (
+              <ActivityIndicator size="small" color={colors.primary} />
+            ) : (
+              <Text style={styles.pdfIconText}>{isPdf ? '📄 PDF' : '📷'}</Text>
+            )}
+          </View>
+        )}
+        <View style={styles.attachedDetails}>
+          <Text style={[styles.fileName, { color: colors.text }]} numberOfLines={1}>
+            {attachment.name}
+          </Text>
+          <Text style={[styles.fileSizeText, { color: colors.textSecondary }]}>
+            {[isPdf ? 'PDF' : 'Photo', formatFileSize(attachment.size)].filter(Boolean).join(' • ')}
+          </Text>
+          <Text style={[styles.tapHint, { color: failed ? '#DC2626' : colors.primary }]}>
+            {loading
+              ? 'Loading saved bill...'
+              : failed
+                ? 'Could not load. Check the internet.'
+                : isPdf
+                  ? '👁️ Tap to view the PDF'
+                  : '🔍 Tap to see the full photo'}
+          </Text>
+        </View>
+      </TouchableOpacity>
+      <TouchableOpacity onPress={onRemove} style={styles.removeBtn} accessibilityLabel={`Remove ${attachment.name}`}>
+        <Text style={styles.removeBtnText}>✕</Text>
+      </TouchableOpacity>
+
+      {!isPdf && ready ? (
+        <BillFullscreenModal
+          visible={fullscreenVisible}
+          attachment={attachment}
+          onClose={() => setFullscreenVisible(false)}
+        />
+      ) : null}
+    </View>
+  );
+}
+
+/** Every file of an entry in its details, one under the other ("Bill / proof 2 of 3") */
+export function BillAttachmentsViewer({
+  attachments,
+  colors,
+  isDark,
+}: {
+  attachments: BillAttachment[];
+  colors: any;
+  isDark: boolean;
+}) {
+  return (
+    <>
+      {attachments.map((attachment, index) => (
+        <BillAttachmentViewer
+          key={attachment.attachmentId ?? `file-${index}`}
+          attachment={attachment}
+          colors={colors}
+          isDark={isDark}
+          title={attachments.length > 1 ? `📎 BILL / PROOF ${index + 1} OF ${attachments.length}` : undefined}
+        />
+      ))}
+    </>
   );
 }
 
@@ -195,9 +233,16 @@ interface BillAttachmentViewerProps {
   attachment: BillAttachment | null | undefined;
   colors: any;
   isDark: boolean;
+  /** Heading above the file (default: attached bill / verification proof) */
+  title?: string;
 }
 
-export function BillAttachmentViewer({ attachment: rawAttachment, colors, isDark }: BillAttachmentViewerProps) {
+export function BillAttachmentViewer({
+  attachment: rawAttachment,
+  colors,
+  isDark,
+  title = '📎 ATTACHED BILL / VERIFICATION PROOF',
+}: BillAttachmentViewerProps) {
   const [fullscreenVisible, setFullscreenVisible] = useState(false);
   // Bills are stored separately from transactions; download this one only now that it's opened
   const { attachment, loading, failed } = useResolvedAttachment(rawAttachment);
@@ -210,7 +255,7 @@ export function BillAttachmentViewer({ attachment: rawAttachment, colors, isDark
     return (
       <View style={[styles.viewerContainer, { backgroundColor: colors.surfaceSecondary, borderColor: colors.border }]}>
         <View style={styles.viewerHeader}>
-          <Text style={[styles.viewerTitle, { color: colors.primary }]}>📎 ATTACHED BILL / VERIFICATION PROOF</Text>
+          <Text style={[styles.viewerTitle, { color: colors.primary }]}>{title}</Text>
         </View>
         <View style={styles.loadingBox}>
           {loading ? <ActivityIndicator size="small" color={colors.primary} /> : null}
@@ -225,7 +270,7 @@ export function BillAttachmentViewer({ attachment: rawAttachment, colors, isDark
   return (
     <View style={[styles.viewerContainer, { backgroundColor: colors.surfaceSecondary, borderColor: colors.border }]}>
       <View style={styles.viewerHeader}>
-        <Text style={[styles.viewerTitle, { color: colors.primary }]}>📎 ATTACHED BILL / VERIFICATION PROOF</Text>
+        <Text style={[styles.viewerTitle, { color: colors.primary }]}>{title}</Text>
         <Text style={[styles.viewerSize, { color: colors.textSecondary }]}>
           {formatFileSize(attachment.size)}
         </Text>
@@ -427,10 +472,25 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderRadius: 10,
     padding: 10,
-  },
-  attachedImageRow: {
+    marginBottom: 8,
     flexDirection: 'row',
     alignItems: 'center',
+  },
+  attachedRow: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  addMoreLabel: {
+    fontSize: 11,
+    fontWeight: '700',
+    marginBottom: 6,
+    marginTop: 2,
+  },
+  fullText: {
+    fontSize: 11,
+    textAlign: 'center',
+    paddingVertical: 6,
   },
   thumbnail: {
     width: 60,
@@ -441,21 +501,6 @@ const styles = StyleSheet.create({
   attachedDetails: {
     flex: 1,
     marginLeft: 12,
-  },
-  badgeRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    marginBottom: 4,
-  },
-  typeBadge: {
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 4,
-  },
-  typeBadgeText: {
-    fontSize: 10,
-    fontWeight: '700',
   },
   fileSizeText: {
     fontSize: 11,
@@ -469,10 +514,6 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     marginTop: 3,
   },
-  attachedDocRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
   pdfIconBox: {
     width: 50,
     height: 50,
@@ -484,18 +525,6 @@ const styles = StyleSheet.create({
     color: '#DC2626',
     fontWeight: '800',
     fontSize: 11,
-  },
-  smallActionBtn: {
-    alignSelf: 'flex-start',
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 6,
-    marginTop: 6,
-  },
-  smallActionBtnText: {
-    color: '#fff',
-    fontSize: 11,
-    fontWeight: '700',
   },
   viewerContainer: {
     borderWidth: 1,

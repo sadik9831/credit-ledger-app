@@ -16,6 +16,7 @@ import { auth } from '../../firebaseConfig';
 import { router } from 'expo-router';
 import { useLedgerSync } from '../../utils/useLedgerSync';
 import { useStockSync } from '../../utils/useStockSync';
+import { useBinCleanup } from '../../utils/recycleBin';
 import { OfflineChip } from '../../components/OfflineChip';
 import { Image } from 'expo-image';
 
@@ -54,6 +55,7 @@ function CustomDrawerContent(props: any) {
     { name: 'stock', label: 'Stock', icon: '📦' },
     { name: 'gst-invoice', label: 'GST Invoice', icon: '🧾' },
     { name: 'reports', label: 'Reports', icon: '📈' },
+    { name: 'recycle-bin', label: 'Recycle Bin', icon: '🗑️' },
     { name: 'settings', label: 'Settings', icon: '⚙️' },
   ];
 
@@ -226,6 +228,8 @@ export default function AppLayout() {
   useLedgerSync(user?.uid);
   // Keeps each item's stored stock and average buying cost equal to its stock lines
   useStockSync(user?.uid);
+  // Recycle Bin: things deleted more than 30 days ago are removed for good
+  useBinCleanup(user?.uid);
 
   return (
     <View style={{ flex: 1, position: 'relative' }}>
@@ -292,6 +296,13 @@ export default function AppLayout() {
           options={{
             title: 'Transaction Reports',
             drawerLabel: 'Reports',
+          }}
+        />
+        <Drawer.Screen
+          name="recycle-bin"
+          options={{
+            title: 'Recycle Bin',
+            drawerLabel: 'Recycle Bin',
           }}
         />
         <Drawer.Screen
