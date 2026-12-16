@@ -106,10 +106,56 @@ const OLD_GROUPS: Record<string, string> = {
   services: OTHERS_GROUP,
 };
 
-/** The item's group as one of STOCK_GROUPS (old names are moved to their new group). */
+/** Longest name for a group the user makes */
+export const MAX_GROUP_NAME = 30;
+
+/** A group name as typed, tidied: spaces trimmed and squeezed. */
+export const tidyGroupName = (name?: string) => (name || '').trim().replace(/\s+/g, ' ');
+
+/**
+ * The item's group: one of STOCK_GROUPS (old names are moved to their new group), or a group the
+ * user made (any other name, kept as typed). No group = Others.
+ */
 export function normalizeGroup(group?: string): string {
-  const name = (group || '').trim().toLowerCase();
-  return STOCK_GROUPS.find((g) => g.toLowerCase() === name) ?? OLD_GROUPS[name] ?? OTHERS_GROUP;
+  const tidy = tidyGroupName(group);
+  const name = tidy.toLowerCase();
+  if (!name) return OTHERS_GROUP;
+  return STOCK_GROUPS.find((g) => g.toLowerCase() === name) ?? OLD_GROUPS[name] ?? tidy;
+}
+
+/** Groups compared without case: "pumps" is the "Pumps" group. */
+export const groupKey = (group?: string) => normalizeGroup(group).toLowerCase();
+export const sameGroup = (a?: string, b?: string) => groupKey(a) === groupKey(b);
+
+/** A group the user made (not one of STOCK_GROUPS) */
+export const isOwnGroup = (group?: string) => !STOCK_GROUPS.includes(normalizeGroup(group));
+
+/**
+ * Every group, in order: the shop's groups, then the user's own groups A–Z (the saved ones and the
+ * ones on items), Others last.
+ */
+export function allStockGroups(items: Pick<StockItem, 'group'>[], saved: string[] = []): string[] {
+  const own = new Map<string, string>();
+  for (const g of [...saved, ...items.map((i) => i.group)]) {
+    if (!tidyGroupName(g) || !isOwnGroup(g)) continue;
+    const name = normalizeGroup(g);
+    if (!own.has(name.toLowerCase())) own.set(name.toLowerCase(), name);
+  }
+  const ownSorted = [...own.values()].sort((a, b) => a.localeCompare(b, 'en', { sensitivity: 'base' }));
+  return [...STOCK_GROUPS.filter((g) => g !== OTHERS_GROUP), ...ownSorted, OTHERS_GROUP];
+}
+
+/** The groups with one more in them (a new group just typed), before Others. */
+export function withGroup(groups: string[], extra?: string): string[] {
+  if (!tidyGroupName(extra) || groups.some((g) => sameGroup(g, extra))) return groups;
+  const others = groups.indexOf(OTHERS_GROUP);
+  const name = normalizeGroup(extra);
+  return others < 0 ? [...groups, name] : [...groups.slice(0, others), name, ...groups.slice(others)];
+}
+
+/** A typed group name as the group it already is (any case, old names too), else tidied. */
+export function matchGroupName(name: string, groups: string[]): string {
+  return groups.find((g) => sameGroup(g, name)) ?? normalizeGroup(name);
 }
 
 /** 1 metre = 3.2808 feet */
@@ -224,6 +270,8 @@ export interface StockLineInput {
   unitPrice?: number;
   /** unitPrice before GST, for a sale */
   netPrice?: number;
+  /** Shown on the line in the item's history ("Hose assembly") */
+  note?: string;
 }
 
 /**
@@ -711,7 +759,10 @@ export interface StockSyncUpdate {
   data: { stock?: number; avgCost?: number | null; group?: string; brand?: string };
 }
 
-/** An item still in an old group (or none): its new group, and the Global brand for a hose. */
+/**
+ * An item still in an old group: its new group, and the Global brand for a hose. The user's own
+ * groups are kept (only their spaces are tidied).
+ */
 export function groupFix(item: Pick<StockItem, 'group' | 'brand' | 'isService'>): { group?: string; brand?: string } {
   // No group at all is shown as Others: nothing to write
   if (!(item.group || '').trim()) return {};

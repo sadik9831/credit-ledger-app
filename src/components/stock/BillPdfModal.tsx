@@ -13,8 +13,10 @@ import {
 } from 'react-native';
 import { useTheme } from '../../context/ThemeContext';
 import { formatDateInputAsTyping, formatDateToDMY, parseDateInput } from '../../utils/dateFilters';
+import { useStockGroups } from '../../hooks/useStockGroups';
+import { NewGroupInput } from './NewGroupInput';
 import {
-  STOCK_GROUPS,
+  withGroup,
   countPackOf,
   formatQty,
   formatStock,
@@ -121,6 +123,7 @@ function altOf(line: EditLine, qty: number, rate: number): ParsedBillItem['alt']
 /** What was read from a bill (PDF or photo): checked and corrected here, then used. */
 export function BillPdfModal({ bill, stockItems, mode = 'purchase', vendorName, vendorItemBills, fromPhoto, onClose, onApply }: Props) {
   const { colors } = useTheme();
+  const groups = useStockGroups(stockItems);
   const stockMode = mode === 'stock';
   const [billNo, setBillNo] = useState(bill.billNo ?? '');
   const [dateText, setDateText] = useState(bill.date ? formatDateToDMY(bill.date) : '');
@@ -434,9 +437,10 @@ export function BillPdfModal({ bill, stockItems, mode = 'purchase', vendorName, 
                           ) : null}
                           {newItem && groupOpen === index ? (
                             <View style={[s.chips, { marginTop: 6, marginBottom: 2 }]}>
-                              {STOCK_GROUPS.map((g) =>
+                              {withGroup(groups, newItem.group).map((g) =>
                                 chip(g, newItem.group === g, () => setLine(index, { group: g, packText: '' }), `g-${g}`)
                               )}
+                              <NewGroupInput groups={groups} onAdd={(g) => setLine(index, { group: g, packText: '' })} />
                             </View>
                           ) : null}
                           {askSize && sizeKind ? (

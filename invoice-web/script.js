@@ -365,7 +365,7 @@ function addItem(item) {
   const row = document.createElement('tr');
   row.innerHTML = `
   <td class="sno"></td>
-  <td><input type="text" autocomplete="off" oninput="onItemNameInput(this)" onfocus="showStockSuggestions(this)" onblur="hideStockSuggestionsSoon(this)" onchange="recalculate(this)" /><div class="stock-suggest pdf-hide"></div><span class="stock-note pdf-hide"></span><button type="button" class="unit-toggle pdf-hide" onclick="toggleRowPack(this)"></button></td>
+  <td><input type="text" autocomplete="off" oninput="onItemNameInput(this)" onfocus="showStockSuggestions(this)" onblur="hideStockSuggestionsSoon(this)" onchange="recalculate(this)" /><div class="stock-suggest pdf-hide"></div><span class="stock-note pdf-hide"></span><span class="assembly-note pdf-hide"></span><button type="button" class="unit-toggle pdf-hide" onclick="toggleRowPack(this)"></button></td>
   <td>18%</td>
   <td><input type="number" value="1" min="0" step="any" onchange="recalculate(this)" /><span class="qty-unit pdf-hide"></span></td>
   <td><input type="number" class="rate-input money-input" value="0" min="0" step="0.01" onchange="recalculate(this)" /></td>
@@ -395,6 +395,8 @@ function addItem(item) {
       row.dataset.unitLabel = String(item.unitLabel);
       row.dataset.perUnit = String(item.perUnit);
     }
+    // A hose assembly (hose-assembly.js): its parts go out of stock when the invoice is saved
+    if (item.assembly && Array.isArray(item.assembly.parts)) row.dataset.assembly = JSON.stringify(item.assembly);
   }
   tbody.appendChild(row);
   showQtyUnit(row);
@@ -414,6 +416,7 @@ async function loadStockItems() {
     allStockItems = [];
   }
   document.querySelectorAll('#item-body tr').forEach(showStockNote);
+  showAssemblyButton();
 }
 
 /** The item's pack (1 Can = 26 L), when it has one. */
@@ -587,6 +590,7 @@ function onGstIncludedChange() {
     ? "Ticked: a stock item's price is the Total (GST is inside it). Remembered for this customer."
     : "Not ticked: a stock item's price is the Rate, and GST is added on top.";
   document.querySelectorAll('#item-body tr').forEach((row) => {
+    if (row.dataset.assembly) return repriceAssemblyRow(row, on);
     const item = row.dataset.itemId ? allStockItems.find((i) => i.id === row.dataset.itemId) : undefined;
     if (!item || !(item.sellPrice > 0) || !row.dataset.autoRate) return;
     const current = parseFloat(row.dataset.rateExact || row.children[4].children[0].value) || 0;
@@ -599,6 +603,11 @@ function onItemNameInput(input) {
   const row = input.closest('tr');
   const item = findStockItem(input.value);
   const wasLinked = row.dataset.itemId;
+  // A hose assembly row stays one while its name is changed; cleared, or now a stock item: it goes
+  if (row.dataset.assembly && (item || !input.value.trim())) {
+    delete row.dataset.assembly;
+    clearRowPrice(row);
+  }
   if (item) {
     row.dataset.itemId = item.id;
     const rateInput = row.children[4].children[0];
@@ -643,6 +652,7 @@ function clearRowPrice(row) {
 
 /** "📦 In stock 37 ft" under a row's name box (not in the PDF). */
 function showStockNote(row) {
+  showAssemblyNote(row);
   const note = row.querySelector('.stock-note');
   if (!note) return;
   const item = row.dataset.itemId ? allStockItems.find((i) => i.id === row.dataset.itemId) : undefined;
@@ -1154,6 +1164,8 @@ function collectItems() {
       // billed by the pack: "1 Can" (each one is perUnit of the item's unit)
       unitLabel: row.dataset.unitLabel || undefined,
       perUnit: row.dataset.perUnit ? Number(row.dataset.perUnit) : undefined,
+      // a hose assembly: every part goes out of stock
+      assembly: row.dataset.assembly ? JSON.parse(row.dataset.assembly) : undefined,
     });
   });
   return items;

@@ -9,7 +9,6 @@ import {
   HOSE_BRAND,
   HOSE_GROUP,
   OTHERS_GROUP,
-  STOCK_GROUPS,
   STOCK_UNITS,
   formatQty,
   formatRupees,
@@ -17,21 +16,25 @@ import {
   parseNumber,
   round2,
   unitShort,
+  withGroup,
   withoutGst,
   type StockUnit,
 } from '../../utils/stock';
 import type { StockItemFields } from '../../utils/stockWrites';
 import { showMessage } from '../../utils/dialogs';
+import { NewGroupInput } from './NewGroupInput';
 import { stockStyles as s } from './stockStyles';
 
 interface Props {
   existingNames: string[];
+  /** Every group, the user's own ones too */
+  groups: string[];
   onClose: () => void;
   onAdd: (list: { fields: StockItemFields; openingQty?: number }[]) => void;
 }
 
 /** Many new items at once: one per line, all with the same group, unit and GST. */
-export function AddManyItemsModal({ existingNames, onClose, onAdd }: Props) {
+export function AddManyItemsModal({ existingNames, groups, onClose, onAdd }: Props) {
   const { colors } = useTheme();
   const [text, setText] = useState('');
   const [group, setGroup] = useState('');
@@ -147,7 +150,8 @@ export function AddManyItemsModal({ existingNames, onClose, onAdd }: Props) {
 
             <Text style={[s.label, { color: colors.textSecondary }]}>Group for all of them</Text>
             <View style={s.chips}>
-              {STOCK_GROUPS.map((g) => chip(g, group === g, () => pickGroup(g)))}
+              {withGroup(groups, group).map((g) => chip(g, group === g, () => pickGroup(g)))}
+              <NewGroupInput groups={groups} onAdd={(g) => group !== g && pickGroup(g)} />
             </View>
             {group === HOSE_GROUP ? (
               <Text style={[s.hint, { color: colors.textSecondary, marginTop: -4 }]}>{`Brand ${HOSE_BRAND} for all (change it on an item later).`}</Text>

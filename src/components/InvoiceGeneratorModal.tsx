@@ -11,15 +11,14 @@ import {
   Platform,
   KeyboardAvoidingView,
 } from 'react-native';
-import * as Print from 'expo-print';
 import { router } from 'expo-router';
 import { gstInvoiceHref } from '../utils/gstInvoice';
 import { db } from '../firebaseConfig';
 import { collection, deleteField, doc, writeBatch, query, where, getDocs } from '../firebase/firestore';
 import { useBusiness } from '../context/BusinessContext';
 import { useTheme } from '../context/ThemeContext';
-import { formatDate, formatDateToDMY, parseDateInput, formatDateInputAsTyping } from '../utils/dateFilters';
-import { shareNamedPdf } from '../utils/pdfExport';
+import { formatDateToDMY, parseDateInput, formatDateInputAsTyping } from '../utils/dateFilters';
+import { shareAppInvoicePdf } from '../utils/appInvoicePdf';
 import { toTitleCase, formatIndianAmount } from '../utils/textFormatting';
 import { CUSTOMER_LEDGER } from '../utils/ledgerSync';
 import { saveInBackground, previewPartyBalance } from '../utils/offlineWrites';
@@ -30,6 +29,15 @@ import { formatQty, formatStock, packOf, round3, sellPack, sellPriceFor, type St
 import { getStockLinesForRef, stageStockLinesForRef } from '../utils/stockWrites';
 import { showMessage } from '../utils/dialogs';
 import { StockItemSuggestions } from './stock/StockItemSuggestions';
+import { HoseAssemblyModal, type AssemblyLine } from './stock/HoseAssemblyModal';
+import {
+  assemblyStockLines,
+  assemblySummary,
+  isHoseItem,
+  readAssembly,
+  suggestedAssemblyPrice,
+  type HoseAssembly,
+} from '../utils/hoseAssembly';
 
 export interface InvoiceItem {
   id: string;
@@ -42,6 +50,8 @@ export interface InvoiceItem {
   /** Billed by the pack: "1 Can", and each one is perUnit of the item's unit (26 L) */
   unitLabel?: string;
   perUnit?: number;
+  /** A hose assembly: one line, its parts (hose, fittings, ferrules) go out of stock */
+  assembly?: HoseAssembly;
 }
 
 export interface CustomerOption {
@@ -73,6 +83,7 @@ export interface EditableInvoice {
     unit?: string;
     unitLabel?: string;
     perUnit?: number;
+    assembly?: HoseAssembly;
   }[];
   taxPercent?: number;
   pricesIncludeTax?: boolean;
@@ -217,6 +228,7 @@ export function InvoiceGeneratorModal({
             price: String(inclusive && line.mrp ? line.mrp : line.price ?? ''),
             ...(line.itemId ? { itemId: line.itemId, unit: line.unit } : {}),
             ...(line.unitLabel && Number(line.perUnit) > 0 ? { unitLabel: line.unitLabel, perUnit: Number(line.perUnit) } : {}),
+            ...(readAssembly(line.assembly) ? { assembly: readAssembly(line.assembly) } : {}),
           }))
         );
         setDiscount(editInvoice.discount ? String(editInvoice.discount) : '');
@@ -313,6 +325,34 @@ export function InvoiceGeneratorModal({
   const stockItems = useStockItems(userId, visible);
   const stockById = new Map(stockItems.map((i) => [i.id, i]));
 
+  // Hose assembly window: a new assembly, or the one on a line being changed
+  const [assemblyFor, setAssemblyFor] = useState<{ lineId?: string } | null>(null);
+  const hasHoses = stockItems.some(isHoseItem);
+
+  /** The assembly as a bill line: in the empty last line or a new one, or back on the line it came from. */
+  const putAssembly = (line: AssemblyLine) => {
+    const lineId = assemblyFor?.lineId;
+    setAssemblyFor(null);
+    const fields: Partial<InvoiceItem> = {
+      name: line.name,
+      quantity: line.quantity,
+      price: line.price,
+      assembly: line.assembly,
+      itemId: undefined,
+      unit: undefined,
+      unitLabel: undefined,
+      perUnit: undefined,
+    };
+    setItems((prev) => {
+      if (lineId) return prev.map((i) => (i.id === lineId ? { ...i, ...fields } : i));
+      const last = prev[prev.length - 1];
+      if (last && !last.name.trim() && !last.price.trim()) return prev.map((i) => (i === last ? { ...i, ...fields } : i));
+      return [...prev, { id: Date.now().toString(), name: '', quantity: '1', price: '', ...fields }];
+    });
+    const hose = stockById.get(line.assembly.parts[0]?.itemId ?? '');
+    if (gstBill && !taxPercent.trim() && Number(hose?.gstRate) > 0) setTaxPercent(String(hose?.gstRate));
+  };
+
   /** Typing in the item box: once the name differs from the picked stock item, it is a typed item again. */
   const changeItemName = (id: string, value: string) => {
     setItems((prev) =>
@@ -343,6 +383,12 @@ export function InvoiceGeneratorModal({
     if (from === to) return;
     setItems((prev) =>
       prev.map((line) => {
+        // A hose assembly priced from the cards: priced from the cards the new way too
+        if (line.assembly) {
+          const filled = suggestedAssemblyPrice(line.assembly, stockById, from);
+          if (!filled || Math.abs((parseFloat(line.price) || 0) - filled) > 0.001) return line;
+          return { ...line, price: String(suggestedAssemblyPrice(line.assembly, stockById, to)) };
+        }
         const stockItem = line.itemId ? stockById.get(line.itemId) : undefined;
         if (!stockItem) return line;
         const filled = sellPriceFor(stockItem, from);
@@ -388,6 +434,7 @@ export function InvoiceGeneratorModal({
               unit: stockItem.unit,
               unitLabel: pack?.label,
               perUnit: pack?.qty,
+              assembly: undefined,
               price: price ? String(price) : item.price,
             }
           : item
@@ -503,6 +550,7 @@ export function InvoiceGeneratorModal({
       // Lines keep the stock item they were picked from (lines are made from the valid items, in order)
       const lineItemsData = lines.map((line, index) => {
         const source = validItems[index];
+        if (source?.assembly) return { ...line, assembly: source.assembly };
         if (!source?.itemId) return line;
         return {
           ...line,
@@ -533,7 +581,10 @@ export function InvoiceGeneratorModal({
         const txRef = editInvoice ? doc(db, 'transactions', editInvoice.id) : doc(collection(db, 'transactions'));
         // Editing: the invoice's earlier stock lines are replaced by the new ones
         const oldMoves = editInvoice ? await getStockLinesForRef(userId, editInvoice.id) : [];
-        // Items picked from stock go out of stock together with the invoice
+        // Before GST and after the discount, for the profit report ("prices include GST": the GST is taken out)
+        const discountShare = subtotal > 0 ? taxable / subtotal : 1;
+        const beforeGst = (price: number) => (inclusive ? price / (1 + taxRate / 100) : price) * discountShare;
+        // Items picked from stock go out of stock together with the invoice; a hose assembly's parts too
         stageStockLinesForRef(
           batch,
           userId,
@@ -544,20 +595,23 @@ export function InvoiceGeneratorModal({
             type: 'sale',
             date: finalDate,
           },
-          validItems
-            .filter((i) => i.itemId)
-            .map((i) => {
-              // A pack (1 Can) takes its quantity out of stock (26 L)
-              const perUnit = Number(i.perUnit) > 0 ? Number(i.perUnit) : 1;
-              const unitPrice = (parseFloat(i.price) || 0) / perUnit;
-              return {
-                itemId: i.itemId as string,
+          validItems.flatMap((i) => {
+            if (i.assembly) {
+              return assemblyStockLines(i.assembly, parseFloat(i.quantity) || 0, parseFloat(i.price) || 0, stockById, beforeGst, fillMode);
+            }
+            if (!i.itemId) return [];
+            // A pack (1 Can) takes its quantity out of stock (26 L)
+            const perUnit = Number(i.perUnit) > 0 ? Number(i.perUnit) : 1;
+            const unitPrice = (parseFloat(i.price) || 0) / perUnit;
+            return [
+              {
+                itemId: i.itemId,
                 qty: -round3((parseFloat(i.quantity) || 0) * perUnit),
                 unitPrice,
-                // Before GST and after the discount, for the profit report ("prices include GST": the GST is taken out)
-                netPrice: (inclusive ? unitPrice / (1 + taxRate / 100) : unitPrice) * (subtotal > 0 ? taxable / subtotal : 1),
-              };
-            }),
+                netPrice: beforeGst(unitPrice),
+              },
+            ];
+          }),
           oldMoves,
           stockById
         );
@@ -629,158 +683,28 @@ export function InvoiceGeneratorModal({
     }
   };
 
+  /** "Save & Share": the invoice PDF to WhatsApp, Drive, print … (the same PDF the ledger shares later). */
   const printInvoicePDF = async (invoiceLines: InvoiceLine[], unitLabels: string[] = []) => {
     try {
-      const itemsHtml = invoiceLines
-        .map((item, idx) => {
-          // "1 Can" for an item billed by the pack; other lines show the quantity only
-          const q = unitLabels[idx] ? `${item.quantity} ${unitLabels[idx]}` : item.quantity;
-          const p = item.price;
-          const total = item.total;
-          return `
-            <tr>
-              <td style="padding: 10px; border-bottom: 1px solid #E2E8F0; text-align: center;">${idx + 1}</td>
-              <td style="padding: 10px; border-bottom: 1px solid #E2E8F0;">
-                <strong>${item.name}</strong>
-              </td>
-              <td style="padding: 10px; border-bottom: 1px solid #E2E8F0; text-align: center;">${q}</td>
-              <td style="padding: 10px; border-bottom: 1px solid #E2E8F0; text-align: right;">₹${formatIndianAmount(p)}</td>
-              <td style="padding: 10px; border-bottom: 1px solid #E2E8F0; text-align: right; font-weight: bold;">₹${formatIndianAmount(total)}</td>
-            </tr>
-          `;
-        })
-        .join('');
-
-      const html = `
-        <!DOCTYPE html>
-        <html>
-          <head>
-            <meta charset="utf-8" />
-            <title>Invoice - ${invoiceNumber}</title>
-            <style>
-              body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #1E293B; padding: 24px; margin: 0; background-color: #ffffff; }
-              .header { display: flex; justify-content: space-between; border-bottom: 3px solid #0E5E5A; padding-bottom: 16px; margin-bottom: 24px; }
-              .biz-name { font-size: 26px; font-weight: 800; color: #0E5E5A; margin: 0; }
-              .biz-sub { font-size: 13px; color: #64748B; margin: 3px 0; }
-              .inv-title { font-size: 26px; font-weight: 800; color: #0F172A; text-align: right; margin: 0; }
-              .inv-meta { text-align: right; font-size: 13px; color: #64748B; margin: 3px 0; }
-              .details-grid { display: flex; gap: 20px; margin-bottom: 24px; }
-              .box { flex: 1; background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 8px; padding: 14px; }
-              .box-title { font-size: 11px; text-transform: uppercase; font-weight: 700; color: #64748B; margin-bottom: 6px; }
-              table { width: 100%; border-collapse: collapse; margin-bottom: 20px; }
-              th { background-color: #0E5E5A; color: white; padding: 10px; text-align: left; font-size: 13px; }
-              .totals-table { width: 320px; margin-left: auto; margin-bottom: 30px; font-size: 14px; }
-              .totals-table td { padding: 8px; }
-              .grand-total { font-size: 18px; font-weight: 800; color: #0E5E5A; border-top: 2px solid #0E5E5A; }
-              .footer { border-top: 1px solid #E2E8F0; padding-top: 16px; font-size: 12px; color: #64748B; text-align: center; }
-            </style>
-          </head>
-          <body>
-            <div class="header">
-              <div>
-                <h1 class="biz-name">💰 ${profile.businessName || 'Credit Ledger'}</h1>
-                ${profile.ownerName ? `<p class="biz-sub">Proprietor: ${profile.ownerName}</p>` : ''}
-                ${profile.phone ? `<p class="biz-sub">Phone: ${profile.phone}</p>` : ''}
-                ${profile.address ? `<p class="biz-sub">${profile.address}</p>` : ''}
-                ${profile.gstNumber && tax > 0 ? `<p class="biz-sub">GST: ${profile.gstNumber}</p>` : ''}
-              </div>
-              <div>
-                <h2 class="inv-title">${tax > 0 ? 'TAX INVOICE' : 'INVOICE'}</h2>
-                <p class="inv-meta"><strong>Invoice No:</strong> ${invoiceNumber}</p>
-                <p class="inv-meta"><strong>Date:</strong> ${formatDate(parseDateInput(invoiceDate) ?? new Date())}</p>
-              </div>
-            </div>
-
-            <div class="details-grid">
-              <div class="box">
-                <div class="box-title">Billed To (Customer)</div>
-                <div style="font-size: 16px; font-weight: 700; color: #0F172A;">${customerName}</div>
-                <div style="font-size: 13px; color: #64748B; margin-top: 4px;">Phone: ${customerPhone || '—'}</div>
-              </div>
-
-              ${
-                profile.upiId
-                  ? `
-                <div class="box" style="border-left: 4px solid #10B981;">
-                  <div class="box-title">Payment Options</div>
-                  <div style="font-size: 14px; font-weight: 600; color: #10B981;">Pay via UPI</div>
-                  <div style="font-size: 13px; font-weight: bold; color: #0F172A; margin-top: 4px;">${profile.upiId}</div>
-                  <div style="font-size: 11px; color: #64748B; margin-top: 2px;">Scan & pay via GPay / PhonePe / Paytm</div>
-                </div>
-              `
-                  : ''
-              }
-            </div>
-
-            <table>
-              <thead>
-                <tr>
-                  <th style="width: 40px; text-align: center;">#</th>
-                  <th>Item Description</th>
-                  <th style="width: 60px; text-align: center;">Qty</th>
-                  <th style="width: 100px; text-align: right;">Unit Price</th>
-                  <th style="width: 120px; text-align: right;">Amount</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${itemsHtml}
-              </tbody>
-            </table>
-
-            ${inclusive ? `<p style="font-size: 11px; color: #64748B; margin: -12px 0 16px;">Prices shown before GST (MRP includes ${taxRate}% GST).</p>` : ''}
-
-            <table class="totals-table">
-              <tr>
-                <td style="color: #64748B;">Subtotal:</td>
-                <td style="text-align: right; font-weight: 600;">₹${formatIndianAmount(subtotal)}</td>
-              </tr>
-              ${
-                discountVal > 0
-                  ? `
-                <tr>
-                  <td style="color: #64748B;">Discount:</td>
-                  <td style="text-align: right; font-weight: 600; color: #EF4444;">- ₹${formatIndianAmount(discountVal)}</td>
-                </tr>
-                <tr>
-                  <td style="color: #64748B;">Amount after discount:</td>
-                  <td style="text-align: right; font-weight: 600;">₹${formatIndianAmount(taxable)}</td>
-                </tr>
-              `
-                  : ''
-              }
-              ${
-                tax > 0
-                  ? `
-                <tr>
-                  <td style="color: #64748B;">Tax (${taxRate}%):</td>
-                  <td style="text-align: right; font-weight: 600;">+ ₹${formatIndianAmount(tax)}</td>
-                </tr>
-              `
-                  : ''
-              }
-              <tr class="grand-total">
-                <td>Grand Total:</td>
-                <td style="text-align: right;">₹${formatIndianAmount(grandTotal)}</td>
-              </tr>
-            </table>
-
-
-            <div class="footer">
-              <p>Thank you for choosing ${profile.businessName || 'our business'}! We appreciate your loyalty.</p>
-            </div>
-          </body>
-        </html>
-      `;
-
-      if (Platform.OS === 'web') {
-        await Print.printAsync({ html });
-      } else {
-        const { uri } = await Print.printToFileAsync({ html });
-        const cleanName = `Invoice_${(invoiceNumber || 'INV').replace(/[\/\\]/g, '-')}_${(customerName || 'Customer').trim()}`;
-        await shareNamedPdf(uri, cleanName);
-      }
+      await shareAppInvoicePdf(
+        {
+          invoiceNo: invoiceNumber,
+          date: parseDateInput(invoiceDate) ?? new Date(),
+          customerName,
+          customerPhone,
+          lines: invoiceLines.map((line, idx) => ({ ...line, ...(unitLabels[idx] ? { unitLabel: unitLabels[idx] } : {}) })),
+          subtotal,
+          discount: discountVal,
+          tax,
+          taxRate,
+          grandTotal,
+          pricesIncludeTax: inclusive,
+        },
+        profile
+      );
     } catch (e) {
-      console.warn('PDF printing error:', e);
+      console.warn('PDF sharing error:', e);
+      showMessage('Could not share', 'The invoice is saved, but its PDF could not be made. Open the bill in the ledger and tap "Share invoice PDF" to try again.');
     }
   };
 
@@ -1054,6 +978,14 @@ export function InvoiceGeneratorModal({
                 <Text style={styles.addItemBtnText}>+ Add Item</Text>
               </TouchableOpacity>
             </View>
+            {hasHoses && (
+              <TouchableOpacity
+                onPress={() => setAssemblyFor({})}
+                style={[styles.assemblyBtn, { borderColor: colors.primary, backgroundColor: colors.primarySoft }]}
+              >
+                <Text style={{ color: colors.primary, fontWeight: '700', fontSize: 13.5 }}>🔧 Add hose assembly</Text>
+              </TouchableOpacity>
+            )}
 
             {items.map((item, index) => (
               <View
@@ -1084,12 +1016,34 @@ export function InvoiceGeneratorModal({
                   onChangeText={(val) => changeItemName(item.id, val)}
                   placeholderTextColor="#999"
                 />
-                <StockItemSuggestions
-                  items={stockItems}
-                  typed={item.name}
-                  pickedId={item.itemId}
-                  onPick={(stockItem) => pickStockItem(item.id, stockItem)}
-                />
+                {item.assembly ? (
+                  (() => {
+                    const assembly = item.assembly;
+                    const count = parseFloat(item.quantity) || 0;
+                    const short = assembly.parts.filter((p) => {
+                      const part = stockById.get(p.itemId);
+                      return part && p.qty * count > (Number(part.stock) || 0);
+                    });
+                    return (
+                      <TouchableOpacity onPress={() => setAssemblyFor({ lineId: item.id })} style={{ marginTop: -2, marginBottom: 8 }}>
+                        <Text style={{ fontSize: 11.5, color: colors.secondary }}>{`🔧 ${assemblySummary(assembly)}`}</Text>
+                        {short.length ? (
+                          <Text style={{ fontSize: 11.5, color: colors.danger, marginTop: 2 }}>
+                            {`📦 Not enough in stock: ${short.map((p) => p.name).join(', ')}. You can still sell; it will show CHECK.`}
+                          </Text>
+                        ) : null}
+                        <Text style={{ fontSize: 12, fontWeight: '700', color: colors.primary, marginTop: 3 }}>Change the assembly</Text>
+                      </TouchableOpacity>
+                    );
+                  })()
+                ) : (
+                  <StockItemSuggestions
+                    items={stockItems}
+                    typed={item.name}
+                    pickedId={item.itemId}
+                    onPick={(stockItem) => pickStockItem(item.id, stockItem)}
+                  />
+                )}
                 {(() => {
                   const picked = item.itemId ? stockById.get(item.itemId) : undefined;
                   if (!picked) return null;
@@ -1305,7 +1259,7 @@ export function InvoiceGeneratorModal({
               <Text style={[styles.cancelBtnText, { color: colors.text }]}>Cancel</Text>
             </TouchableOpacity>
 
-            {/* Optional Print Button */}
+            {/* Save, then share the invoice PDF (WhatsApp, print …) */}
             <TouchableOpacity
               style={[
                 styles.secondaryPrintBtn,
@@ -1315,7 +1269,7 @@ export function InvoiceGeneratorModal({
               disabled={isSubmitting}
             >
               <Text style={[styles.secondaryPrintBtnText, { color: colors.primary }]}>
-                🖨️ Save & Print
+                📤 Save & Share
               </Text>
             </TouchableOpacity>
 
@@ -1336,6 +1290,18 @@ export function InvoiceGeneratorModal({
           </View>
         </View>
       </KeyboardAvoidingView>
+      {visible && assemblyFor && (
+        <HoseAssemblyModal
+          items={stockItems}
+          includeGst={fillMode}
+          initial={(() => {
+            const line = assemblyFor.lineId ? items.find((i) => i.id === assemblyFor.lineId) : undefined;
+            return line?.assembly ? { assembly: line.assembly, name: line.name, quantity: line.quantity, price: line.price } : undefined;
+          })()}
+          onClose={() => setAssemblyFor(null)}
+          onDone={putAssembly}
+        />
+      )}
     </Modal>
   );
 }
@@ -1510,6 +1476,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 6,
+  },
+  assemblyBtn: {
+    borderWidth: 1,
+    borderStyle: 'dashed',
+    borderRadius: 8,
+    paddingVertical: 10,
+    alignItems: 'center',
+    marginBottom: 12,
   },
   addItemBtnText: {
     color: '#fff',

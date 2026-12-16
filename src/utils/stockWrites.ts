@@ -11,6 +11,7 @@ import { db } from '../firebaseConfig';
 import { formatDate } from './dateFilters';
 import { saveInBackground } from './offlineWrites';
 import { binMoney, binRecord, moveToBin, readBinRecord, type BinRecord, type BinUpdate } from './recycleBin';
+import { assemblyStockLines, netOfGstInside, type HoseAssembly } from './hoseAssembly';
 import {
   HOSE_BRAND,
   HOSE_GROUP,
@@ -286,6 +287,7 @@ export function stageStockLinesForRef(
         unitPrice: l.unitPrice && l.unitPrice > 0 ? round2(l.unitPrice) : undefined,
         // The price before GST, for the profit report
         netPrice: l.unitPrice && l.unitPrice > 0 && l.netPrice && l.netPrice > 0 ? round2(l.netPrice) : undefined,
+        note: l.note || undefined,
       }),
       userId,
       itemId: l.itemId,
@@ -321,14 +323,17 @@ export function dayKey(date: Date): string {
 }
 
 export interface CounterSaleLine {
+  /** '' for a hose assembly (its parts are in `assembly`) */
   itemId: string;
   name: string;
-  /** In the item's unit */
+  /** In the item's unit (a hose assembly: how many) */
   quantity: number;
   unit: string;
   /** Per unit, as charged (GST included) */
   price: number;
   total: number;
+  /** A hose assembly: the hose, fittings and ferrules go out of stock */
+  assembly?: HoseAssembly;
 }
 
 /** Saves a counter sale; its stock items go out of stock in the same batch. Returns its id. */
@@ -348,12 +353,18 @@ export function saveCounterSale(
     userId,
     { collection: 'counter_sales', id: ref.id, label: `Counter sale · ${paidBy === 'upi' ? 'UPI' : 'Cash'}`, type: 'counter', date: now },
     // Counter prices include GST: the price before GST is kept for the profit report
-    lines.map((l) => ({
-      itemId: l.itemId,
-      qty: -l.quantity,
-      unitPrice: l.price,
-      netPrice: l.price / (1 + gstRateOf(itemsById.get(l.itemId)) / 100),
-    })),
+    lines.flatMap((l) =>
+      l.assembly
+        ? assemblyStockLines(l.assembly, l.quantity, l.price, itemsById, netOfGstInside, true)
+        : [
+            {
+              itemId: l.itemId,
+              qty: -l.quantity,
+              unitPrice: l.price,
+              netPrice: l.price / (1 + gstRateOf(itemsById.get(l.itemId)) / 100),
+            },
+          ]
+    ),
     [],
     itemsById
   );

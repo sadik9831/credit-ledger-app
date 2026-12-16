@@ -10,11 +10,11 @@
 import { getTransactionTimestamp } from './dateFilters';
 import {
   FT_PER_M,
-  STOCK_GROUPS,
+  allStockGroups,
+  groupKey,
   gstRateOf,
   itemCost,
   needsAttention,
-  normalizeGroup,
   packOf,
   packSizeText,
   round2,
@@ -67,17 +67,20 @@ export function stockCheckPlaces(items: StockItem[]): {
     } else {
       noRack.push(item);
     }
-    const group = normalizeGroup(item.group);
+    const group = groupKey(item.group);
     const inGroup = groups.get(group);
     if (inGroup) inGroup.push(item);
     else groups.set(group, [item]);
   }
+  const order = allStockGroups(all);
   return {
     racks: [...racks.keys()]
       .sort((a, b) => a.localeCompare(b, 'en', { numeric: true, sensitivity: 'base' }))
       .map((rack) => ({ key: `rack:${rack}`, label: `Rack ${rack}`, items: racks.get(rack) ?? [] })),
     noRack,
-    groups: STOCK_GROUPS.filter((g) => groups.has(g)).map((g) => ({ key: `group:${g}`, label: g, items: groups.get(g) ?? [] })),
+    groups: order
+      .filter((g) => groups.has(g.toLowerCase()))
+      .map((g) => ({ key: `group:${g}`, label: g, items: groups.get(g.toLowerCase()) ?? [] })),
     belowZero: all.filter((i) => stockStatus(i) === 'check'),
     all,
   };
@@ -404,13 +407,14 @@ export function stockValueByGroup(items: StockItem[]): { groups: ValueGroup[]; v
     const stock = Math.max(Number(item.stock) || 0, 0);
     const cost = itemCost(item);
     if (stock > 0 && !(cost > 0)) noCost.push(item);
-    const group = normalizeGroup(item.group);
+    const group = groupKey(item.group);
     const list = byGroup.get(group) ?? [];
     list.push({ item, value: round2(stock * cost) });
     byGroup.set(group, list);
   }
-  const groups = STOCK_GROUPS.filter((g) => byGroup.has(g)).map((group) => {
-    const list = (byGroup.get(group) ?? []).sort((a, b) => b.value - a.value || a.item.name.localeCompare(b.item.name));
+  const order = allStockGroups(items.filter((i) => !i.isService));
+  const groups = order.filter((g) => byGroup.has(g.toLowerCase())).map((group) => {
+    const list = (byGroup.get(group.toLowerCase()) ?? []).sort((a, b) => b.value - a.value || a.item.name.localeCompare(b.item.name));
     return { group, value: round2(list.reduce((s, r) => s + r.value, 0)), items: list };
   });
   return { groups, value: round2(groups.reduce((s, g) => s + g.value, 0)), noCost: sortItemsByName(noCost) };

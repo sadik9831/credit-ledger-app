@@ -5,11 +5,13 @@ import { db } from '../../firebaseConfig';
 import { useTheme } from '../../context/ThemeContext';
 import { getTransactionTimestamp } from '../../utils/dateFilters';
 import { useStockItems } from '../../hooks/useStockItems';
-import { formatRupees, lineFigures, round2, type EditableStockLine } from '../../utils/stock';
+import { formatRupees, lineFigures, parseNumber, round2, type EditableStockLine } from '../../utils/stock';
 import { COUNTER_SALES, dayKey, deleteCounterSale, saveCounterSale, type CounterSaleLine } from '../../utils/stockWrites';
+import { assemblySummary, isHoseItem } from '../../utils/hoseAssembly';
 import { confirmAction, showMessage } from '../../utils/dialogs';
 import { BIN_DAYS } from '../../utils/recycleBin';
 import { StockLinesEditor } from './StockLinesEditor';
+import { HoseAssemblyModal, type AssemblyLine } from './HoseAssemblyModal';
 import { stockStyles as s } from './stockStyles';
 
 interface Props {
@@ -42,6 +44,16 @@ export function CounterSaleModal({ userId, onClose }: Props) {
   const [lines, setLines] = useState<EditableStockLine[]>([]);
   const [paidBy, setPaidBy] = useState<'cash' | 'upi'>('cash');
   const [today, setToday] = useState<CounterSale[]>([]);
+  // Hose assemblies sold (one line each), and the one being made / changed
+  const [assemblies, setAssemblies] = useState<(AssemblyLine & { key: string })[]>([]);
+  const [assemblyFor, setAssemblyFor] = useState<{ key?: string } | null>(null);
+  const hasHoses = stockItems.some(isHoseItem);
+  const assemblyTotal = (a: AssemblyLine) => round2((parseNumber(a.quantity) || 0) * (parseNumber(a.price) || 0));
+  const putAssembly = (line: AssemblyLine) => {
+    const key = assemblyFor?.key;
+    setAssemblyFor(null);
+    setAssemblies((prev) => (key ? prev.map((a) => (a.key === key ? { ...line, key } : a)) : [...prev, { ...line, key: `a${Date.now()}` }]));
+  };
 
   useEffect(() => {
     const q = query(collection(db, COUNTER_SALES), where('userId', '==', userId), where('day', '==', dayKey(new Date())));
@@ -54,12 +66,16 @@ export function CounterSaleModal({ userId, onClose }: Props) {
     });
   }, [userId]);
 
-  const total = round2(lines.reduce((sum, l) => sum + lineFigures(l, stockById.get(l.itemId)).total, 0));
+  const total = round2(
+    lines.reduce((sum, l) => sum + lineFigures(l, stockById.get(l.itemId)).total, 0) +
+      assemblies.reduce((sum, a) => sum + assemblyTotal(a), 0)
+  );
+  const hasLines = lines.length + assemblies.length > 0;
   const todayTotal = round2(today.reduce((sum, sale) => sum + (Number(sale.total) || 0), 0));
   const todayUpi = round2(today.filter((sale) => sale.paidBy === 'upi').reduce((sum, sale) => sum + (Number(sale.total) || 0), 0));
 
   const save = () => {
-    if (!lines.length) {
+    if (!hasLines) {
       showMessage('No items', 'Add the items sold.');
       return;
     }
@@ -73,8 +89,20 @@ export function CounterSaleModal({ userId, onClose }: Props) {
       }
       sold.push({ itemId: l.itemId, name: item.name, quantity: f.qty, unit: item.unit, price: round2(f.rate), total: f.total });
     }
+    for (const a of assemblies) {
+      sold.push({
+        itemId: '',
+        name: a.name,
+        quantity: parseNumber(a.quantity) || 0,
+        unit: 'pcs',
+        price: parseNumber(a.price) || 0,
+        total: assemblyTotal(a),
+        assembly: a.assembly,
+      });
+    }
     saveCounterSale(userId, sold, paidBy, stockById);
     setLines([]);
+    setAssemblies([]);
     setPaidBy('cash');
   };
 
@@ -110,9 +138,53 @@ export function CounterSaleModal({ userId, onClose }: Props) {
           </Text>
 
           <ScrollView style={{ flex: 1 }} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+            {assemblies.map((a) => (
+              <TouchableOpacity
+                key={a.key}
+                onPress={() => setAssemblyFor({ key: a.key })}
+                style={{ borderWidth: 1, borderColor: colors.border, backgroundColor: colors.card, borderRadius: 10, padding: 10, marginBottom: 8 }}
+              >
+                <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 8 }}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ fontSize: 14, fontWeight: '700', color: colors.text }}>{`🔧 ${a.name}`}</Text>
+                    <Text style={{ fontSize: 11.5, color: colors.textSecondary, marginTop: 2 }}>{assemblySummary(a.assembly)}</Text>
+                    <Text style={{ fontSize: 12.5, color: colors.text, marginTop: 4 }}>
+                      {`${a.quantity} × ${formatRupees(parseNumber(a.price) || 0)} = `}
+                      <Text style={{ fontWeight: '800' }}>{formatRupees(assemblyTotal(a))}</Text>
+                      <Text style={{ color: colors.primary, fontWeight: '700' }}>{'   Change'}</Text>
+                    </Text>
+                  </View>
+                  <TouchableOpacity
+                    onPress={() => setAssemblies((prev) => prev.filter((x) => x.key !== a.key))}
+                    accessibilityLabel="Remove hose assembly"
+                  >
+                    <Text style={{ color: colors.danger, fontWeight: '800', fontSize: 15, paddingHorizontal: 4 }}>✕</Text>
+                  </TouchableOpacity>
+                </View>
+              </TouchableOpacity>
+            ))}
+
             <StockLinesEditor items={stockItems} lines={lines} onChange={setLines} mode="sale" />
 
-            {lines.length > 0 && (
+            {hasHoses && (
+              <TouchableOpacity
+                onPress={() => setAssemblyFor({})}
+                style={{
+                  borderWidth: 1,
+                  borderStyle: 'dashed',
+                  borderColor: colors.primary,
+                  backgroundColor: colors.primarySoft,
+                  borderRadius: 8,
+                  paddingVertical: 10,
+                  alignItems: 'center',
+                  marginBottom: 10,
+                }}
+              >
+                <Text style={{ color: colors.primary, fontWeight: '700', fontSize: 13.5 }}>🔧 Add hose assembly</Text>
+              </TouchableOpacity>
+            )}
+
+            {hasLines && (
               <>
                 <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline', paddingVertical: 8 }}>
                   <Text style={{ fontSize: 15, fontWeight: '700', color: colors.text }}>Total</Text>
@@ -182,6 +254,15 @@ export function CounterSaleModal({ userId, onClose }: Props) {
           </ScrollView>
         </View>
       </KeyboardAvoidingView>
+      {assemblyFor && (
+        <HoseAssemblyModal
+          items={stockItems}
+          includeGst
+          initial={assemblyFor.key ? assemblies.find((a) => a.key === assemblyFor.key) : undefined}
+          onClose={() => setAssemblyFor(null)}
+          onDone={putAssembly}
+        />
+      )}
     </Modal>
   );
 }

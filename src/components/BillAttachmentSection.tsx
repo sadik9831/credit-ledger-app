@@ -7,10 +7,10 @@ import {
   Image,
   ActivityIndicator,
   Modal,
-  ScrollView,
-  SafeAreaView,
-  Platform,
 } from 'react-native';
+import { GestureHandlerRootView } from 'react-native-gesture-handler';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { ZoomableImage } from './ZoomableImage';
 import {
   BillAttachment,
   formatFileSize,
@@ -354,12 +354,24 @@ interface BillFullscreenModalProps {
   onClose: () => void;
 }
 
+/**
+ * A bill photo on the whole screen: Close / Share at the top (below the phone's status bar and
+ * camera notch), the photo below — pinch to zoom, drag when zoomed, double-tap to zoom in / out.
+ */
 export function BillFullscreenModal({ visible, attachment, onClose }: BillFullscreenModalProps) {
+  const insets = useSafeAreaInsets();
   if (!attachment || attachment.type !== 'image') return null;
 
   return (
-    <Modal visible={visible} transparent={false} animationType="fade" onRequestClose={onClose}>
-      <SafeAreaView style={styles.fullscreenContainer}>
+    <Modal
+      visible={visible}
+      transparent={false}
+      animationType="fade"
+      onRequestClose={onClose}
+      statusBarTranslucent
+      navigationBarTranslucent
+    >
+      <GestureHandlerRootView style={[styles.fullscreenContainer, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
         {/* Top Bar */}
         <View style={styles.fullscreenTopBar}>
           <TouchableOpacity onPress={onClose} style={styles.fullscreenCloseBtn}>
@@ -379,23 +391,10 @@ export function BillFullscreenModal({ visible, attachment, onClose }: BillFullsc
           </TouchableOpacity>
         </View>
 
-        {/* Scrollable / Zoomable Image View */}
-        <ScrollView
-          style={styles.fullscreenScroll}
-          contentContainerStyle={styles.fullscreenScrollContent}
-          maximumZoomScale={4}
-          minimumZoomScale={1}
-          showsHorizontalScrollIndicator={false}
-          showsVerticalScrollIndicator={false}
-          centerContent={true}
-        >
-          <Image
-            source={{ uri: attachment.data }}
-            style={styles.fullscreenImage}
-            resizeMode="contain"
-          />
-        </ScrollView>
-      </SafeAreaView>
+        {/* The photo: pinch / double-tap to zoom (a new photo starts unzoomed) */}
+        <ZoomableImage key={attachment.data} uri={attachment.data || ''} />
+        <Text style={styles.fullscreenHint}>Pinch or double-tap to zoom</Text>
+      </GestureHandlerRootView>
     </Modal>
   );
 }
@@ -644,17 +643,10 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '700',
   },
-  fullscreenScroll: {
-    flex: 1,
-  },
-  fullscreenScrollContent: {
-    flexGrow: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  fullscreenImage: {
-    width: Platform.OS === 'web' ? '100vw' : '100%',
-    height: Platform.OS === 'web' ? '85vh' : '100%',
-    minHeight: 400,
+  fullscreenHint: {
+    color: '#94A3B8',
+    fontSize: 11.5,
+    textAlign: 'center',
+    paddingVertical: 6,
   },
 });

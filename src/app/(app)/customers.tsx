@@ -63,6 +63,9 @@ import { saveInBackground, balanceEffect, previewPartyBalance } from '../../util
 import { useIsOffline } from '../../utils/network';
 import { toTitleCase } from '../../utils/textFormatting';
 import { InvoiceGeneratorModal, type EditableInvoice } from '../../components/InvoiceGeneratorModal';
+import { assemblySummary, readAssembly, type HoseAssembly } from '../../utils/hoseAssembly';
+import { appInvoiceFromTransaction, shareAppInvoicePdf } from '../../utils/appInvoicePdf';
+import { showMessage } from '../../utils/dialogs';
 import { useBackHandler } from '../../hooks/useBackHandler';
 import { BillAttachment } from '../../utils/billAttachment';
 import {
@@ -101,6 +104,8 @@ interface TransactionLineItem {
   // Billed by the pack: "1 Can"
   unitLabel?: string;
   perUnit?: number;
+  // A hose assembly: what it was made of
+  assembly?: HoseAssembly;
 }
 
 interface Transaction {
@@ -196,7 +201,8 @@ export default function CustomersScreen() {
    * made (the stock comes back), and their bill / proof files (kept until deleted for good).
    */
   const entriesForBin = async (entries: BinRecord[]) => {
-    const withStock = entries.filter((e) => (e.data.items || []).some((line: TransactionLineItem) => line.itemId));
+    // Items picked from stock, or a hose assembly (its parts)
+    const withStock = entries.filter((e) => (e.data.items || []).some((line: TransactionLineItem) => line.itemId || line.assembly));
     const stock = user ? await billStockForBin(user.uid, withStock.map((e) => e.id), stockById) : { records: [], updates: [] };
     return {
       records: [...entries, ...stock.records],
@@ -253,6 +259,7 @@ export default function CustomersScreen() {
   const [editingInvoice, setEditingInvoice] = useState<EditableInvoice | null>(null);
   const [newlyAddedIds, setNewlyAddedIds] = useState<string[]>([]);
   const [viewingTransaction, setViewingTransaction] = useState<Transaction | null>(null);
+  const [sharingInvoice, setSharingInvoice] = useState(false);
   const [editingTransactionId, setEditingTransactionId] = useState<string | null>(null);
   const [attachedBills, setAttachedBills] = useState<BillAttachment[]>([]);
 
@@ -1964,6 +1971,27 @@ export default function CustomersScreen() {
                             📅 Invoice Date: <Text style={{ fontWeight: '600', color: colors.text }}>{formatDate(viewingTransaction.invoiceDate)}</Text>
                           </Text>
                         ) : null}
+                        {/* A New Invoice bill: its PDF made again to share (website bills keep their PDF below) */}
+                        {isAppInvoice(viewingTransaction) ? (
+                          <TouchableOpacity
+                            style={[styles.invoiceShareBtn, { backgroundColor: colors.primary }, sharingInvoice && { opacity: 0.6 }]}
+                            disabled={sharingInvoice}
+                            accessibilityLabel="Share invoice PDF"
+                            onPress={async () => {
+                              setSharingInvoice(true);
+                              try {
+                                await shareAppInvoicePdf(appInvoiceFromTransaction(viewingTransaction), profile);
+                              } catch (e) {
+                                console.warn('Invoice PDF share error:', e);
+                                showMessage('Could not share', 'The invoice PDF could not be made. Please try again.');
+                              } finally {
+                                setSharingInvoice(false);
+                              }
+                            }}
+                          >
+                            <Text style={styles.invoiceShareBtnText}>{sharingInvoice ? 'Making the PDF…' : '📤 Share invoice PDF'}</Text>
+                          </TouchableOpacity>
+                        ) : null}
                       </View>
                     ) : null}
 
@@ -2164,6 +2192,11 @@ export default function CustomersScreen() {
                                 <Text style={[styles.itemNameText, { color: colors.text }]} numberOfLines={2}>
                                   {it.name || `Item #${idx + 1}`}
                                 </Text>
+                                {readAssembly(it.assembly) ? (
+                                  <Text style={{ fontSize: 10.5, color: colors.textSecondary, marginTop: 1 }}>
+                                    {assemblySummary(readAssembly(it.assembly) as HoseAssembly)}
+                                  </Text>
+                                ) : null}
                               </View>
                               <Text style={[styles.itemQtyPriceText, { flex: 1.2, textAlign: 'center', color: colors.textSecondary }]}>
                                 {qty}
@@ -3231,6 +3264,17 @@ const styles = StyleSheet.create({
   invoiceBannerDate: {
     fontSize: 12,
     marginTop: 2,
+  },
+  invoiceShareBtn: {
+    marginTop: 10,
+    paddingVertical: 10,
+    borderRadius: 8,
+    alignItems: 'center',
+  },
+  invoiceShareBtnText: {
+    color: '#fff',
+    fontSize: 14,
+    fontWeight: '700',
   },
   itemsCard: {
     marginTop: 12,

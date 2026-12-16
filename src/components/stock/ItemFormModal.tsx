@@ -21,7 +21,6 @@ import {
   OTHERS_GROUP,
   ROLL_METRES,
   SALE_PACKS,
-  STOCK_GROUPS,
   STOCK_UNITS,
   countPackOf,
   formatQty,
@@ -32,17 +31,21 @@ import {
   lubricantPack,
   normalizeGroup,
   salePackKind,
+  sameGroup,
   parseNumber,
   round2,
   round3,
   tidyItemName,
   unitShort,
+  withGroup,
   withoutGst,
   type StockItem,
   type StockUnit,
 } from '../../utils/stock';
 import type { OpeningStock, StockItemFields } from '../../utils/stockWrites';
 import { confirmAction, showMessage } from '../../utils/dialogs';
+import { useStockGroups } from '../../hooks/useStockGroups';
+import { NewGroupInput } from './NewGroupInput';
 import { stockStyles as s } from './stockStyles';
 
 interface Props {
@@ -55,6 +58,8 @@ interface Props {
   onSubmit: (fields: StockItemFields, opening: OpeningStock | null) => void;
   /** Edit mode only */
   onDelete?: () => void;
+  /** New item: the group it starts in (one of the user's own groups) */
+  defaultGroup?: string;
 }
 
 const numText = (n?: number | null) => (typeof n === 'number' && Number.isFinite(n) ? String(n) : '');
@@ -64,7 +69,7 @@ type PackChoice = 'can' | 'bucket';
  * The form. Prices and the opening stock are typed in the unit the item is sold in (per Can for an
  * oil sold by the can); the card stores the buying price per its own unit (per litre).
  */
-function initialForm(item: StockItem | null) {
+function initialForm(item: StockItem | null, defaultGroup = '') {
   const packQty = Number(item?.buyUnitQty) || 0;
   const soldByPack = item?.sellUnit === 'pack' && !!(item.buyUnit || '').trim() && packQty > 0;
   const buyPrice = Number(item?.buyPrice);
@@ -74,7 +79,7 @@ function initialForm(item: StockItem | null) {
   return {
     name: item?.name ?? '',
     isService: !!item?.isService,
-    group: item ? normalizeGroup(item.group) : '',
+    group: item ? normalizeGroup(item.group) : defaultGroup,
     brand: item?.brand ?? '',
     partNo: item?.partNo ?? '',
     size: item?.size ?? '',
@@ -109,9 +114,10 @@ function initialForm(item: StockItem | null) {
 type Form = ReturnType<typeof initialForm>;
 
 /** Add / edit an item card: the few things filled every time, the rest under "More details". */
-export function ItemFormModal({ visible, item, allItems, onClose, onSubmit, onDelete }: Props) {
+export function ItemFormModal({ visible, item, allItems, onClose, onSubmit, onDelete, defaultGroup }: Props) {
   const { colors } = useTheme();
-  const [form, setForm] = useState(() => initialForm(item));
+  const groups = useStockGroups(allItems);
+  const [form, setForm] = useState(() => initialForm(item, defaultGroup));
   const [showMore, setShowMore] = useState(false);
   // Fill the form again each time the window opens (new item or another item)
   const openKey = visible ? `open:${item?.id ?? 'new'}` : 'closed';
@@ -119,7 +125,7 @@ export function ItemFormModal({ visible, item, allItems, onClose, onSubmit, onDe
   if (openKey !== handledKey) {
     setHandledKey(openKey);
     if (visible) {
-      setForm(initialForm(item));
+      setForm(initialForm(item, defaultGroup));
       setShowMore(false);
     }
   }
@@ -351,7 +357,10 @@ export function ItemFormModal({ visible, item, allItems, onClose, onSubmit, onDe
             />
 
             {label('Group')}
-            <View style={s.chips}>{STOCK_GROUPS.map((g) => chip(g, form.group === g, () => pickGroup(g)))}</View>
+            <View style={s.chips}>
+              {withGroup(groups, form.group).map((g) => chip(g, !!form.group && sameGroup(form.group, g), () => pickGroup(g)))}
+              <NewGroupInput groups={groups} onAdd={(g) => form.group !== g && pickGroup(g)} />
+            </View>
 
             <View style={s.row}>
               <View style={s.col}>

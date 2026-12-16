@@ -1,7 +1,9 @@
 import { useContext, useEffect, useMemo, useState } from 'react';
 import {
   FlatList,
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -16,8 +18,14 @@ import { db } from '../../firebaseConfig';
 import { AuthContext } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
 import {
-  STOCK_GROUPS,
+  MAX_GROUP_NAME,
+  OTHERS_GROUP,
+  groupKey,
+  isOwnGroup,
+  matchGroupName,
   normalizeGroup,
+  sameGroup,
+  tidyGroupName,
   STOCK_ITEMS,
   formatStock,
   formatRupees,
@@ -57,13 +65,18 @@ import { StatusPill } from '../../components/stock/StatusPill';
 import { confirmAction, showMessage } from '../../utils/dialogs';
 import { BIN_DAYS } from '../../utils/recycleBin';
 import { useBackHandler } from '../../hooks/useBackHandler';
+import { useStockGroups } from '../../hooks/useStockGroups';
+import { useBusiness } from '../../context/BusinessContext';
 
-const ALL = 'All';
-const ATTENTION = 'Attention';
+// Chip keys that no group name can be
+const ALL = '\u0000all';
+const ATTENTION = '\u0000attention';
 
 export default function StockScreen() {
   const { user } = useContext(AuthContext);
   const { colors } = useTheme();
+  const { profile, updateProfile } = useBusiness();
+  const savedGroups = profile.stockGroups;
 
   // "Stock" in the menu opens the list (?list=<time>); the dashboard's low-stock card adds ?filter=attention;
   // Reports → "Stock reports" adds ?view=reports
@@ -95,6 +108,9 @@ export default function StockScreen() {
   const [showReports, setShowReports] = useState(viewRequest === 'reports');
   // Opened from the Reports screen: going back returns there
   const [reportsFromLink, setReportsFromLink] = useState(viewRequest === 'reports');
+  // A group being made or renamed, and the name typed
+  const [groupName, setGroupName] = useState<{ from?: string } | null>(null);
+  const [groupText, setGroupText] = useState('');
 
   const [handledRequest, setHandledRequest] = useState(listRequest);
   if (listRequest !== handledRequest) {
@@ -120,15 +136,20 @@ export default function StockScreen() {
 
   const summary = useMemo(() => summarizeStock(items), [items]);
 
-  // Group chips: the groups that have items (old group names count as their new group)
+  const groups = useStockGroups(items);
+  // Group chips: the groups that have items (old group names count as their new group), and the
+  // user's own groups even while empty
   const groupCounts = useMemo(() => {
     const counts = new Map<string, number>();
     items.forEach((i) => {
-      const group = normalizeGroup(i.group);
-      counts.set(group, (counts.get(group) ?? 0) + 1);
+      const key = groupKey(i.group);
+      counts.set(key, (counts.get(key) ?? 0) + 1);
     });
-    return STOCK_GROUPS.filter((g) => counts.has(g)).map((g) => ({ group: g, count: counts.get(g) ?? 0 }));
-  }, [items]);
+    const saved = new Set((savedGroups ?? []).map(groupKey));
+    return groups
+      .filter((g) => counts.has(groupKey(g)) || saved.has(groupKey(g)))
+      .map((g) => ({ group: g, count: counts.get(groupKey(g)) ?? 0 }));
+  }, [items, groups, savedGroups]);
 
   const visible = useMemo(
     () =>
@@ -136,10 +157,85 @@ export default function StockScreen() {
         (i) =>
           matchesStockSearch(i, search) &&
           (groupFilter === ALL ||
-            (groupFilter === ATTENTION ? needsAttention(i) : normalizeGroup(i.group) === groupFilter))
+            (groupFilter === ATTENTION ? needsAttention(i) : sameGroup(i.group, groupFilter)))
       ),
     [items, search, groupFilter]
   );
+
+  // One of the user's own groups is shown: it can be renamed or deleted
+  const ownGroup = groupFilter !== ALL && groupFilter !== ATTENTION && isOwnGroup(groupFilter) ? groupFilter : null;
+  const ownGroupCount = ownGroup ? items.filter((i) => sameGroup(i.group, ownGroup)).length : 0;
+
+  const openGroupName = (from?: string) => {
+    setGroupText(from ?? '');
+    setGroupName({ from });
+  };
+
+  /** A new group is saved (it shows while empty); a renamed one takes its items with it. */
+  const submitGroupName = () => {
+    if (!groupName) return;
+    const tidy = tidyGroupName(groupText);
+    if (!tidy) {
+      showMessage('Group name', 'Type a name for the group, e.g. Pumps.');
+      return;
+    }
+    const from = groupName.from;
+    const saved = savedGroups ?? [];
+    if (!from) {
+      const name = matchGroupName(tidy, groups);
+      setGroupName(null);
+      setGroupFilter(name);
+      if (!isOwnGroup(name) || saved.some((g) => sameGroup(g, name))) {
+        showMessage('Already a group', `"${name}" is already a group.`);
+        return;
+      }
+      updateProfile({ stockGroups: [...saved, name] });
+      return;
+    }
+    // Only the spelling changed ("pumps" → "Pumps"), or a new name; a name that is another group joins them
+    const name = sameGroup(tidy, from) ? normalizeGroup(tidy) : matchGroupName(tidy, groups);
+    const moving = items.filter((i) => sameGroup(i.group, from));
+    const rename = () => {
+      setGroupName(null);
+      if (moving.length) setItemsGroup(moving, name);
+      const rest = saved.filter((g) => !sameGroup(g, from) && !sameGroup(g, name));
+      updateProfile({ stockGroups: isOwnGroup(name) ? [...rest, name] : rest });
+      setGroupFilter(name);
+    };
+    if (name === from) {
+      setGroupName(null);
+      return;
+    }
+    const other = groups.find((g) => sameGroup(g, name) && !sameGroup(g, from));
+    if (other && moving.length) {
+      confirmAction(
+        'Join the groups?',
+        `"${other}" is already a group. Move the ${moving.length} item${moving.length === 1 ? '' : 's'} of "${from}" into "${other}"?`,
+        'Move',
+        rename
+      );
+      return;
+    }
+    rename();
+  };
+
+  const askDeleteGroup = (group: string) => {
+    const inGroup = items.filter((i) => sameGroup(i.group, group));
+    const n = inGroup.length;
+    confirmAction(
+      `Delete group "${group}"?`,
+      n
+        ? `Its ${n} item${n === 1 ? '' : 's'} move${n === 1 ? 's' : ''} to ${OTHERS_GROUP}. The items are not deleted.`
+        : 'It has no items.',
+      'Delete group',
+      () => {
+        if (n) setItemsGroup(inGroup, OTHERS_GROUP);
+        updateProfile({ stockGroups: (savedGroups ?? []).filter((g) => !sameGroup(g, group)) });
+        setGroupFilter(ALL);
+      },
+      true
+    );
+  };
 
   const selectedItem = selectedId ? items.find((i) => i.id === selectedId) : undefined;
 
@@ -291,6 +387,7 @@ export default function StockScreen() {
                   ['📥 Stock in from a bill', 'Read a bill (PDF, camera or gallery): its items go into stock', () => setShowBillIn(true)],
                   ['📝 Many items at once', 'Type one name per line (with a count if you like)', () => setShowAddMany(true)],
                   ['📄 From my old invoices', 'Item names from your old bills', () => setShowImport(true)],
+                  ['📁 New group', 'A group of your own, e.g. Pumps or Tools', () => openGroupName()],
                 ] as [string, string, () => void][]
               ).map(([label, sub, open]) => (
                 <TouchableOpacity
@@ -339,9 +436,53 @@ export default function StockScreen() {
           onApply={applyStockBill}
         />
       )}
+      {groupName && (
+        <Modal visible transparent animationType="fade" onRequestClose={() => setGroupName(null)}>
+          <KeyboardAvoidingView
+            behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+            style={[styles.chooserOverlay, { backgroundColor: colors.modalOverlay }]}
+          >
+            <Pressable style={StyleSheet.absoluteFill} onPress={() => setGroupName(null)} accessibilityLabel="Close" />
+            <View style={[styles.chooser, { backgroundColor: colors.surface }]}>
+              <Text style={[styles.chooserTitle, { color: colors.text }]}>
+                {groupName.from ? `Rename "${groupName.from}"` : 'New group'}
+              </Text>
+              <Text style={[styles.chooserSub, { color: colors.textSecondary }]}>
+                {groupName.from
+                  ? 'Its items move with it.'
+                  : "e.g. Pumps, Bearings, Tools. Put items in it from an item's Edit, or tick items and use 📁 Move to group."}
+              </Text>
+              <TextInput
+                autoFocus
+                style={[styles.search, { backgroundColor: colors.card, borderColor: colors.primary, color: colors.text, marginBottom: 0 }]}
+                placeholder="Group name"
+                placeholderTextColor="#999"
+                value={groupText}
+                onChangeText={setGroupText}
+                onSubmitEditing={submitGroupName}
+                maxLength={MAX_GROUP_NAME}
+                returnKeyType="done"
+                accessibilityLabel="Group name"
+              />
+              <View style={{ flexDirection: 'row', gap: 8 }}>
+                <TouchableOpacity
+                  style={[styles.actionBtn, { backgroundColor: colors.surfaceSecondary }]}
+                  onPress={() => setGroupName(null)}
+                >
+                  <Text style={[styles.actionBtnText, { color: colors.text }]}>Cancel</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={[styles.actionBtn, { backgroundColor: colors.primary }]} onPress={submitGroupName}>
+                  <Text style={styles.actionBtnText}>{groupName.from ? 'Rename' : 'Add group'}</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </KeyboardAvoidingView>
+        </Modal>
+      )}
       {showCounterSale && user && <CounterSaleModal userId={user.uid} onClose={() => setShowCounterSale(false)} />}
       {showAddMany && user && (
         <AddManyItemsModal
+          groups={groups}
           existingNames={items.map((i) => i.name)}
           onClose={() => setShowAddMany(false)}
           onAdd={(list) => {
@@ -358,6 +499,7 @@ export default function StockScreen() {
       {showMoveGroup && (
         <MoveGroupModal
           count={checkedItems.length}
+          groups={groups}
           onClose={() => setShowMoveGroup(false)}
           onPick={(group) => {
             setItemsGroup(checkedItems, group);
@@ -380,6 +522,7 @@ export default function StockScreen() {
           visible
           item={form.item}
           allItems={items}
+          defaultGroup={ownGroup ?? undefined}
           onClose={() => setForm(null)}
           onSubmit={(fields, opening) => {
             if (form.item) updateStockItem(form.item.id, fields);
@@ -634,7 +777,30 @@ export default function StockScreen() {
               {summary.attentionCount > 0 &&
                 chip(ATTENTION, `Low / check ${summary.attentionCount}`, groupFilter === ATTENTION, true)}
               {groupCounts.map(({ group, count }) => chip(group, `${group} ${count}`, groupFilter === group))}
+              {!selectMode && (
+                <TouchableOpacity
+                  onPress={() => openGroupName()}
+                  accessibilityLabel="Add a group"
+                  style={[styles.chip, { backgroundColor: colors.card, borderColor: colors.primary, borderStyle: 'dashed' }]}
+                >
+                  <Text style={[styles.chipText, { color: colors.primary, fontWeight: '700' }]}>＋ Group</Text>
+                </TouchableOpacity>
+              )}
             </ScrollView>
+
+            {ownGroup && !selectMode && (
+              <View style={[styles.groupBar, { backgroundColor: colors.primarySoft, borderColor: colors.primaryTint }]}>
+                <Text style={{ flex: 1, fontSize: 12.5, color: colors.text }} numberOfLines={1}>
+                  {`📁 Your group · ${ownGroupCount} item${ownGroupCount === 1 ? '' : 's'}`}
+                </Text>
+                <TouchableOpacity onPress={() => openGroupName(ownGroup)} style={styles.groupBarButton}>
+                  <Text style={{ color: colors.primary, fontWeight: '700', fontSize: 12.5 }}>✏️ Rename</Text>
+                </TouchableOpacity>
+                <TouchableOpacity onPress={() => askDeleteGroup(ownGroup)} style={styles.groupBarButton}>
+                  <Text style={{ color: colors.danger, fontWeight: '700', fontSize: 12.5 }}>🗑 Delete group</Text>
+                </TouchableOpacity>
+              </View>
+            )}
           </>
         )}
       </View>
@@ -677,11 +843,26 @@ export default function StockScreen() {
           contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 24 }}
           keyboardShouldPersistTaps="handled"
           ListEmptyComponent={
-            loaded ? (
+            !loaded ? undefined : ownGroup && !ownGroupCount ? (
+              <View style={[styles.emptyCard, { backgroundColor: colors.card, borderColor: colors.border, marginTop: 4 }]}>
+                <Text style={[styles.emptyTitle, { color: colors.text }]}>{`No items in ${ownGroup} yet`}</Text>
+                <Text style={[styles.emptyText, { color: colors.textSecondary }]}>
+                  {'Add a new item here, or tap ☑ Select, tick items in another group and use 📁 Move to group.'}
+                </Text>
+                {!selectMode && (
+                  <TouchableOpacity
+                    style={[styles.bigButton, { backgroundColor: colors.primary }]}
+                    onPress={() => setForm({ item: null, moves: [] })}
+                  >
+                    <Text style={styles.bigButtonText}>{`+ Add an item to ${ownGroup}`}</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+            ) : (
               <Text style={[styles.noMatch, { color: colors.textSecondary }]}>
                 {groupFilter === ATTENTION ? 'Nothing is low on stock.' : 'No items match your search.'}
               </Text>
-            ) : undefined
+            )
           }
           ListFooterComponent={
             loaded && !selectMode ? (
@@ -736,6 +917,19 @@ const styles = StyleSheet.create({
   chips: { gap: 6, paddingBottom: 12 },
   chip: { paddingHorizontal: 12, paddingVertical: 7, borderRadius: 16, borderWidth: 1 },
   chipText: { fontSize: 12.5, fontWeight: '600' },
+  groupBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingLeft: 12,
+    paddingRight: 4,
+    paddingVertical: 2,
+    marginTop: -4,
+    marginBottom: 10,
+  },
+  groupBarButton: { paddingHorizontal: 8, paddingVertical: 8 },
   row: {
     flexDirection: 'row',
     alignItems: 'center',

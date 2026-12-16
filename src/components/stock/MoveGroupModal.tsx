@@ -1,20 +1,26 @@
-import { Modal, Pressable, ScrollView, Text, TouchableOpacity, View } from 'react-native';
+import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, Text, TouchableOpacity, View } from 'react-native';
 import { useTheme } from '../../context/ThemeContext';
-import { HOSE_BRAND, HOSE_GROUP, STOCK_GROUPS } from '../../utils/stock';
+import { HOSE_BRAND, HOSE_GROUP } from '../../utils/stock';
+import { NewGroupInput } from './NewGroupInput';
 import { stockStyles as s } from './stockStyles';
 
 interface Props {
   count: number;
+  /** Every group, the user's own ones too */
+  groups: string[];
   onClose: () => void;
   onPick: (group: string) => void;
 }
 
 /** Pick the group for the ticked items. */
-export function MoveGroupModal({ count, onClose, onPick }: Props) {
+export function MoveGroupModal({ count, groups, onClose, onPick }: Props) {
   const { colors } = useTheme();
   return (
     <Modal visible transparent animationType="slide" onRequestClose={onClose}>
-      <View style={[s.modalOverlay, { backgroundColor: colors.modalOverlay }]}>
+      <KeyboardAvoidingView
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        style={[s.modalOverlay, { backgroundColor: colors.modalOverlay }]}
+      >
         <Pressable style={s.modalBackdrop} onPress={onClose} accessibilityLabel="Close" />
         <View style={[s.modalContent, { backgroundColor: colors.surface }]}>
           <Text style={[s.modalTitle, { color: colors.text }]}>
@@ -23,8 +29,8 @@ export function MoveGroupModal({ count, onClose, onPick }: Props) {
           <Text style={[s.modalSubtitle, { color: colors.textSecondary }]}>
             {`Hoses without a brand get the brand ${HOSE_BRAND}.`}
           </Text>
-          <ScrollView contentContainerStyle={{ gap: 8 }} showsVerticalScrollIndicator={false}>
-            {STOCK_GROUPS.map((g) => (
+          <ScrollView contentContainerStyle={{ gap: 8 }} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+            {groups.map((g) => (
               <TouchableOpacity
                 key={g}
                 onPress={() => onPick(g)}
@@ -43,6 +49,7 @@ export function MoveGroupModal({ count, onClose, onPick }: Props) {
                 </Text>
               </TouchableOpacity>
             ))}
+            <NewGroupInput look="row" groups={groups} onAdd={onPick} />
           </ScrollView>
           <View style={s.buttons}>
             <TouchableOpacity style={[s.button, { backgroundColor: colors.surfaceSecondary }]} onPress={onClose}>
@@ -50,7 +57,7 @@ export function MoveGroupModal({ count, onClose, onPick }: Props) {
             </TouchableOpacity>
           </View>
         </View>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }

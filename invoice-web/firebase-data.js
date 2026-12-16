@@ -258,6 +258,9 @@ async function listStockItems() {
         partNo: data.partNo || '',
         gstRate: Number.isFinite(Number(data.gstRate)) ? Number(data.gstRate) : 18,
         isService: !!data.isService,
+        // Hose assembly: hoses are in the Hose group; the price is shared out by card price (or cost)
+        group: String(data.group || '').trim(),
+        cost: typeof data.avgCost === 'number' && data.avgCost > 0 ? data.avgCost : Number(data.buyPrice) || 0,
       };
     })
     .filter((i) => i.name)
@@ -272,14 +275,60 @@ async function stockLinesForInvoice(invoiceId) {
   return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
 }
 
+/** A hose assembly as saved on a line: what one assembly takes out of stock (unknown parts dropped). */
+function cleanAssembly(raw) {
+  if (!raw || !Array.isArray(raw.parts)) return null;
+  const parts = raw.parts
+    .filter((p) => p && p.itemId && Number(p.qty) > 0)
+    .map((p) => ({
+      itemId: String(p.itemId),
+      name: String(p.name || ''),
+      qty: round3(Number(p.qty)),
+      role: p.role === 'hose' || p.role === 'ferrule' ? p.role : 'fitting',
+    }));
+  if (!parts.length) return null;
+  // The length as typed when not in feet (18 in, 1.5 m); lengthFt always
+  const unit = raw.unit === 'in' || raw.unit === 'm' ? raw.unit : null;
+  return {
+    lengthFt: round2(Number(raw.lengthFt) || 0),
+    ...(unit && Number(raw.length) > 0 ? { length: round2(Number(raw.length)), unit } : {}),
+    parts,
+    ...(Number(raw.charge) > 0 ? { charge: round2(Number(raw.charge)) } : {}),
+  };
+}
+
+/**
+ * The stock lines of `count` hose assemblies at `rate` each (before GST): every part goes out,
+ * and the rate is shared out over the parts by their card prices (by cost when no card has a
+ * price, else evenly), as the app does, so its profit report sees the whole sale.
+ */
+function assemblyStockLines(assembly, count, rate, stockById) {
+  const parts = (assembly ? assembly.parts : [])
+    .map((part) => ({ part, item: stockById.get(part.itemId) }))
+    .filter((x) => x.item && !x.item.isService && Number(x.part.qty) > 0);
+  if (!parts.length || !(count > 0)) return [];
+  const packQty = (item) => (item.sellUnit === 'pack' && String(item.buyUnit || '').trim() && Number(item.buyUnitQty) > 0 ? Number(item.buyUnitQty) : 1);
+  const cost = (item) => (typeof item.avgCost === 'number' && item.avgCost > 0 ? item.avgCost : Number(item.buyPrice) || 0);
+  const byCard = parts.map(({ part, item }) => part.qty * ((Number(item.sellPrice) || 0) / packQty(item)));
+  const byCost = parts.map(({ part, item }) => part.qty * cost(item));
+  const weights = byCard.some((w) => w > 0) ? byCard : byCost.some((w) => w > 0) ? byCost : parts.map(() => 1);
+  const total = weights.reduce((sum, w) => sum + w, 0);
+  return parts.map(({ part }, i) => ({
+    itemId: part.itemId,
+    qty: -round3(part.qty * count),
+    unitPrice: rate > 0 ? (rate * weights[i]) / total / part.qty : 0,
+  }));
+}
+
 /**
  * Puts an invoice's stock lines into its batch: old lines out, new ones (items picked from stock
- * go out of stock) in, each item's stock changed by the difference. Deleted items and services
- * are skipped, so the invoice still saves. The app's stock sync confirms the figures.
+ * go out of stock, a hose assembly's parts too) in, each item's stock changed by the difference.
+ * Deleted items and services are skipped, so the invoice still saves. The app's stock sync
+ * confirms the figures.
  */
 async function stageInvoiceStock(batch, invoiceId, label, date, items, oldMoves, discountShare = 1) {
   const userId = uid();
-  const wanted = items.filter((item) => item.itemId && round3(item.qty) > 0);
+  const wanted = items.filter((item) => (item.itemId || item.assembly) && round3(item.qty) > 0);
   if (!wanted.length && !oldMoves.length) return;
   const stockSnap = await getDocs(query(collection(db, 'stock_items'), where('userId', '==', userId)));
   const stockById = new Map(stockSnap.docs.map((d) => [d.id, d.data()]));
@@ -290,6 +339,25 @@ async function stageInvoiceStock(batch, invoiceId, label, date, items, oldMoves,
     change.set(m.itemId, round3((change.get(m.itemId) || 0) - (Number(m.qty) || 0)));
   });
   wanted.forEach((item) => {
+    if (item.assembly) {
+      assemblyStockLines(cleanAssembly(item.assembly), Number(item.qty) || 0, Number(item.rate) || 0, stockById).forEach((line) => {
+        batch.set(doc(collection(db, 'stock_moves')), {
+          userId,
+          itemId: line.itemId,
+          type: 'sale',
+          qty: line.qty,
+          ...(line.unitPrice > 0 ? { unitPrice: round2(line.unitPrice), netPrice: round2(line.unitPrice * discountShare) } : {}),
+          note: 'Hose assembly',
+          refCollection: 'invoices',
+          refId: invoiceId,
+          refLabel: label,
+          date,
+          createdAt: now,
+        });
+        change.set(line.itemId, round3((change.get(line.itemId) || 0) + line.qty));
+      });
+      return;
+    }
     const stockItem = stockById.get(item.itemId);
     if (!stockItem || stockItem.isService) return;
     // A pack (1 Can) takes its quantity out of stock (26 L)
@@ -562,6 +630,7 @@ async function saveInvoice(invoice, { editingId = null, paidNow = false, pdf = n
         total: round2(item.amount),
         ...(item.itemId ? { itemId: String(item.itemId) } : {}),
         ...(item.unitLabel && Number(item.perUnit) > 0 ? { unitLabel: String(item.unitLabel), perUnit: Number(item.perUnit) } : {}),
+        ...(cleanAssembly(item.assembly) ? { assembly: cleanAssembly(item.assembly) } : {}),
       })),
       subtotal: round2(invoice.amountBeforeTax),
       tax: round2(invoice.totalTax),
@@ -698,6 +767,8 @@ async function saveInvoice(invoice, { editingId = null, paidNow = false, pdf = n
       ...(item.itemId ? { itemId: String(item.itemId) } : {}),
       // Billed by the pack: "1 Can" (26 L each)
       ...(item.unitLabel && Number(item.perUnit) > 0 ? { unitLabel: String(item.unitLabel), perUnit: Number(item.perUnit) } : {}),
+      // A hose assembly: its hose, fittings and ferrules went out of stock
+      ...(cleanAssembly(item.assembly) ? { assembly: cleanAssembly(item.assembly) } : {}),
     })),
     amountBeforeTax: round2(invoice.amountBeforeTax),
     discountType: invoice.discountType === 'percent' ? 'percent' : 'fixed',

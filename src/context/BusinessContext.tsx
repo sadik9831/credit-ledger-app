@@ -14,6 +14,8 @@ export interface BusinessProfile {
   paymentNumber: string;
   gstNumber: string;
   currencySymbol: string;
+  /** Stock groups the user made (kept even while no item is in them) */
+  stockGroups?: string[];
 }
 
 const defaultProfile: BusinessProfile = {
