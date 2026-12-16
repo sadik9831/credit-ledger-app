@@ -277,7 +277,7 @@ async function stockLinesForInvoice(invoiceId) {
  * go out of stock) in, each item's stock changed by the difference. Deleted items and services
  * are skipped, so the invoice still saves. The app's stock sync confirms the figures.
  */
-async function stageInvoiceStock(batch, invoiceId, label, date, items, oldMoves) {
+async function stageInvoiceStock(batch, invoiceId, label, date, items, oldMoves, discountShare = 1) {
   const userId = uid();
   const wanted = items.filter((item) => item.itemId && round3(item.qty) > 0);
   if (!wanted.length && !oldMoves.length) return;
@@ -301,6 +301,8 @@ async function stageInvoiceStock(batch, invoiceId, label, date, items, oldMoves)
       type: 'sale',
       qty,
       unitPrice: round2(item.rate / perUnit),
+      // Before GST and after the invoice's discount: the app's profit report uses it
+      netPrice: round2((item.rate / perUnit) * discountShare),
       refCollection: 'invoices',
       refId: invoiceId,
       refLabel: label,
@@ -727,7 +729,9 @@ async function saveInvoice(invoice, { editingId = null, paidNow = false, pdf = n
       `Invoice ${invoiceNo} · ${String(invoice.customer.name || '').trim()}`,
       txDate,
       invoice.items,
-      oldMoves
+      oldMoves,
+      // Share left after the discount (0.9 for 10% off)
+      Number(invoice.amountBeforeTax) > 0 ? Math.max(0, Number(invoice.amountAfterDiscount) || 0) / Number(invoice.amountBeforeTax) : 1
     );
   }
 

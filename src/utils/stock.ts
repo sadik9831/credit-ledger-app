@@ -159,6 +159,8 @@ export interface StockItem {
   minStock?: number;
   /** Labour / welding / crimping charges: a price, but no stock */
   isService?: boolean;
+  /** When it was last counted in a stock check */
+  checkedAt?: any;
   /** Stored summary, kept equal to the stock lines by the stock sync */
   stock?: number;
   avgCost?: number | null;
@@ -185,6 +187,8 @@ export interface StockMove {
   unitCost?: number;
   /** Selling price per unit, for a sale */
   unitPrice?: number;
+  /** The selling price per unit before GST (sales saved from Dec 2026 on; see saleNetPrice) */
+  netPrice?: number;
   reason?: string;
   note?: string;
   /** The bill this line belongs to (vendor_transactions / transactions / invoices / counter_sales) */
@@ -218,6 +222,8 @@ export interface StockLineInput {
   qty: number;
   unitCost?: number;
   unitPrice?: number;
+  /** unitPrice before GST, for a sale */
+  netPrice?: number;
 }
 
 /**

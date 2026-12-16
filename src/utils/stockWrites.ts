@@ -19,6 +19,7 @@ import {
   STOCK_ITEMS,
   STOCK_MOVES,
   formatStock,
+  gstRateOf,
   nextAverageCost,
   round2,
   round3,
@@ -283,6 +284,8 @@ export function stageStockLinesForRef(
       ...cleanFields({
         unitCost: l.unitCost && l.unitCost > 0 ? round2(l.unitCost) : undefined,
         unitPrice: l.unitPrice && l.unitPrice > 0 ? round2(l.unitPrice) : undefined,
+        // The price before GST, for the profit report
+        netPrice: l.unitPrice && l.unitPrice > 0 && l.netPrice && l.netPrice > 0 ? round2(l.netPrice) : undefined,
       }),
       userId,
       itemId: l.itemId,
@@ -344,7 +347,13 @@ export function saveCounterSale(
     batch,
     userId,
     { collection: 'counter_sales', id: ref.id, label: `Counter sale · ${paidBy === 'upi' ? 'UPI' : 'Cash'}`, type: 'counter', date: now },
-    lines.map((l) => ({ itemId: l.itemId, qty: -l.quantity, unitPrice: l.price })),
+    // Counter prices include GST: the price before GST is kept for the profit report
+    lines.map((l) => ({
+      itemId: l.itemId,
+      qty: -l.quantity,
+      unitPrice: l.price,
+      netPrice: l.price / (1 + gstRateOf(itemsById.get(l.itemId)) / 100),
+    })),
     [],
     itemsById
   );
@@ -419,15 +428,16 @@ export function createStockItemsWithCounts(
 }
 
 /**
- * Today's counts for many items: one adjustment line ("Stock count") for each item whose count
- * differs from what the app shows. Returns how many items changed.
+ * A stock check: the counts typed for many items. Each item whose count differs from what the app
+ * shows gets one adjustment line ("Stock check"); every counted item (matched too) remembers the
+ * day it was checked. Returns how many items changed.
  */
 export function saveStockCounts(userId: string, counts: { item: StockItem; counted: number }[], date: Date): number {
   const now = new Date();
-  const changes = counts
+  const counted = counts
     .filter(({ item }) => !item.isService)
-    .map(({ item, counted }) => ({ item, diff: round3(counted - (Number(item.stock) || 0)) }))
-    .filter(({ diff }) => diff !== 0);
+    .map(({ item, counted: qty }) => ({ item, diff: round3(qty - (Number(item.stock) || 0)) }));
+  const changes = counted.filter(({ diff }) => diff !== 0);
   const perBatch = Math.floor(BATCH_SIZE / 2); // line + item per change
   for (let i = 0; i < changes.length; i += perBatch) {
     const batch = writeBatch(db);
@@ -437,15 +447,35 @@ export function saveStockCounts(userId: string, counts: { item: StockItem; count
         itemId: item.id,
         type: 'adjust',
         qty: diff,
-        reason: 'Stock count',
+        reason: 'Stock check',
         date,
         createdAt: now,
       });
-      batch.update(doc(db, STOCK_ITEMS, item.id), { stock: increment(diff), updatedAt: now });
+      batch.update(doc(db, STOCK_ITEMS, item.id), { stock: increment(diff), checkedAt: date, updatedAt: now });
     });
     saveInBackground(batch.commit(), 'counts');
   }
+  // Items that matched only remember the day: saved apart, so an item deleted meanwhile on another
+  // phone can't stop the fixes above (a failed date is not worth a warning)
+  const matched = counted.filter(({ diff }) => diff === 0);
+  for (let i = 0; i < matched.length; i += BATCH_SIZE) {
+    const batch = writeBatch(db);
+    matched.slice(i, i + BATCH_SIZE).forEach(({ item }) => batch.update(doc(db, STOCK_ITEMS, item.id), { checkedAt: date, updatedAt: now }));
+    batch.commit().catch((error) => console.warn('[stock check] checked dates not saved:', error?.message ?? error));
+  }
   return changes.length;
+}
+
+/**
+ * Keeps the price before GST on older invoice sale lines (worked out once from their invoice, so
+ * the profit report doesn't read the invoice again).
+ */
+export function saveNetPrices(updates: { id: string; netPrice: number }[]): void {
+  for (let i = 0; i < updates.length; i += BATCH_SIZE) {
+    const batch = writeBatch(db);
+    updates.slice(i, i + BATCH_SIZE).forEach((u) => batch.update(doc(db, STOCK_MOVES, u.id), { netPrice: round2(u.netPrice) }));
+    batch.commit().catch((error) => console.warn('[profit] prices before GST not saved:', error?.message ?? error));
+  }
 }
 
 /**

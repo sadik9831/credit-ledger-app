@@ -155,8 +155,15 @@ export function cleanPhoneNumber(phone?: string): string {
  * Sends a WhatsApp reminder.
  */
 export async function sendWhatsAppReminder(params: ReminderParams): Promise<boolean> {
-  const message = buildReminderMessage(params);
-  const phone = cleanPhoneNumber(params.phone);
+  return openWhatsAppText(buildReminderMessage(params), params.phone);
+}
+
+/**
+ * Opens WhatsApp with a message typed in: to that phone number, or (no number) WhatsApp asks
+ * which chat to send it to.
+ */
+export async function openWhatsAppText(message: string, phoneNumber?: string): Promise<boolean> {
+  const phone = cleanPhoneNumber(phoneNumber);
 
   const encodedMessage = encodeURIComponent(message);
 

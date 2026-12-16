@@ -10,7 +10,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { useLocalSearchParams } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { collection, onSnapshot, query, where, writeBatch } from '../../firebase/firestore';
 import { db } from '../../firebaseConfig';
 import { AuthContext } from '../../context/AuthContext';
@@ -37,7 +37,6 @@ import {
   createStockItemsWithCounts,
   deleteStockItems,
   rememberBillNames,
-  saveStockCounts,
   setItemsGroup,
   stockInFromBill,
   updateStockItem,
@@ -47,7 +46,8 @@ import { billLineInItemUnit, type ParsedBill } from '../../utils/billPdf';
 import { BillPdfModal, type BillPdfResult } from '../../components/stock/BillPdfModal';
 import { BillReadButtons } from '../../components/stock/BillReadButtons';
 import { AddManyItemsModal } from '../../components/stock/AddManyItemsModal';
-import { BulkCountModal } from '../../components/stock/BulkCountModal';
+import { StockCheckModal } from '../../components/stock/StockCheckModal';
+import { StockReportsView } from '../../components/stock/StockReportsView';
 import { MoveGroupModal } from '../../components/stock/MoveGroupModal';
 import { CounterSaleModal } from '../../components/stock/CounterSaleModal';
 import { ItemDetailsView } from '../../components/stock/ItemDetailsView';
@@ -65,8 +65,9 @@ export default function StockScreen() {
   const { user } = useContext(AuthContext);
   const { colors } = useTheme();
 
-  // "Stock" in the menu opens the list (?list=<time>); the dashboard's low-stock card adds ?filter=attention
-  const { list: listRequest, filter: filterRequest } = useLocalSearchParams<{ list?: string; filter?: string }>();
+  // "Stock" in the menu opens the list (?list=<time>); the dashboard's low-stock card adds ?filter=attention;
+  // Reports → "Stock reports" adds ?view=reports
+  const { list: listRequest, filter: filterRequest, view: viewRequest } = useLocalSearchParams<{ list?: string; filter?: string; view?: string }>();
   const requestedFilter = filterRequest === 'attention' ? ATTENTION : ALL;
 
   const [items, setItems] = useState<StockItem[]>([]);
@@ -89,7 +90,11 @@ export default function StockScreen() {
   const [selectMode, setSelectMode] = useState(false);
   const [checked, setChecked] = useState<string[]>([]);
   const [showMoveGroup, setShowMoveGroup] = useState(false);
-  const [showBulkCount, setShowBulkCount] = useState(false);
+  // Stock check: 'choose' = pick a rack / group first; or these items (ticked ones, items below zero)
+  const [check, setCheck] = useState<'choose' | { title: string; itemIds: string[]; fromSelection?: boolean } | null>(null);
+  const [showReports, setShowReports] = useState(viewRequest === 'reports');
+  // Opened from the Reports screen: going back returns there
+  const [reportsFromLink, setReportsFromLink] = useState(viewRequest === 'reports');
 
   const [handledRequest, setHandledRequest] = useState(listRequest);
   if (listRequest !== handledRequest) {
@@ -99,6 +104,8 @@ export default function StockScreen() {
     setGroupFilter(requestedFilter);
     setSelectMode(false);
     setChecked([]);
+    setShowReports(viewRequest === 'reports');
+    setReportsFromLink(viewRequest === 'reports');
   }
 
   useEffect(() => {
@@ -151,10 +158,23 @@ export default function StockScreen() {
     setChecked([]);
   };
 
-  // Phone back: an open item goes back to the list, ticking stops; then back to the previous screen
+  const closeReports = () => {
+    setShowReports(false);
+    if (reportsFromLink) {
+      setReportsFromLink(false);
+      if (router.canGoBack()) router.back();
+    }
+  };
+
+  // Phone back: an open item goes back to the list (or the reports), the reports to the list,
+  // ticking stops; then back to the previous screen
   useBackHandler(() => {
     if (selectedId) {
       setSelectedId(null);
+      return true;
+    }
+    if (showReports) {
+      closeReports();
       return true;
     }
     if (selectMode) {
@@ -190,11 +210,12 @@ export default function StockScreen() {
   };
 
   const openBulkCount = () => {
-    if (!checkedItems.some((i) => !i.isService)) {
+    const toCount = checkedItems.filter((i) => !i.isService);
+    if (!toCount.length) {
       showMessage('Only services ticked', 'Services have no stock to count. Tick stock items.');
       return;
     }
-    setShowBulkCount(true);
+    setCheck({ title: `Update stock (${toCount.length} items)`, itemIds: toCount.map((i) => i.id), fromSelection: true });
   };
 
   /** The checked bill's items go into stock (new items are made first, in the same save). */
@@ -345,21 +366,13 @@ export default function StockScreen() {
           }}
         />
       )}
-      {showBulkCount && user && (
-        <BulkCountModal
-          items={checkedItems.filter((i) => !i.isService)}
-          onClose={() => setShowBulkCount(false)}
-          onSave={(counts, date) => {
-            const changed = saveStockCounts(user.uid, counts, date);
-            setShowBulkCount(false);
-            endSelect();
-            showMessage(
-              'Stock updated',
-              changed
-                ? `${changed} item${changed === 1 ? '' : 's'} updated. Each change is in the item's history as "Stock count".`
-                : 'Every count matches what the app shows: nothing to change.'
-            );
-          }}
+      {check && user && (
+        <StockCheckModal
+          userId={user.uid}
+          items={items}
+          preset={check === 'choose' ? undefined : check}
+          onClose={() => setCheck(null)}
+          onSaved={check !== 'choose' && check.fromSelection ? endSelect : undefined}
         />
       )}
       {form && user && (
@@ -398,15 +411,45 @@ export default function StockScreen() {
     </>
   );
 
-  if (selectedItem && user) {
+  const itemView =
+    selectedItem && user ? (
+      <ItemDetailsView
+        item={selectedItem}
+        userId={user.uid}
+        onBack={() => setSelectedId(null)}
+        onEdit={(moves) => setForm({ item: selectedItem, moves })}
+      />
+    ) : null;
+
+  if (showReports && user) {
+    // An item opened from a report shows over it: the report keeps its tab, month and typed amounts
     return (
       <>
-        <ItemDetailsView
-          item={selectedItem}
-          userId={user.uid}
-          onBack={() => setSelectedId(null)}
-          onEdit={(moves) => setForm({ item: selectedItem, moves })}
-        />
+        <View style={{ flex: 1, display: itemView ? 'none' : 'flex' }}>
+          {loaded ? (
+            <StockReportsView
+              userId={user.uid}
+              items={items}
+              onBack={closeReports}
+              onOpenItem={setSelectedId}
+              onCount={(title, itemIds) => setCheck({ title, itemIds })}
+            />
+          ) : (
+            <View style={[styles.container, { backgroundColor: colors.background, alignItems: 'center', justifyContent: 'center' }]}>
+              <Text style={{ color: colors.textSecondary }}>Loading stock…</Text>
+            </View>
+          )}
+        </View>
+        {itemView}
+        {windows}
+      </>
+    );
+  }
+
+  if (itemView) {
+    return (
+      <>
+        {itemView}
         {windows}
       </>
     );
@@ -557,12 +600,25 @@ export default function StockScreen() {
             </View>
 
             {!selectMode && (
-              <TouchableOpacity
-                style={[styles.counterButton, { backgroundColor: colors.primarySoft, borderColor: colors.primaryTint }]}
-                onPress={() => setShowCounterSale(true)}
-              >
-                <Text style={[styles.counterButtonText, { color: colors.primary }]}>🧾 Counter sale (cash / UPI, no bill)</Text>
-              </TouchableOpacity>
+              <View style={styles.toolRow}>
+                {(
+                  [
+                    ['🧾 Counter sale', () => setShowCounterSale(true)],
+                    ['🔢 Stock check', () => setCheck('choose')],
+                    ['📊 Reports', () => setShowReports(true)],
+                  ] as [string, () => void][]
+                ).map(([label, onPress]) => (
+                  <TouchableOpacity
+                    key={label}
+                    style={[styles.toolButton, { backgroundColor: colors.primarySoft, borderColor: colors.primaryTint }]}
+                    onPress={onPress}
+                  >
+                    <Text style={[styles.toolButtonText, { color: colors.primary }]} numberOfLines={1} adjustsFontSizeToFit>
+                      {label}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
             )}
 
             <TextInput
@@ -701,8 +757,9 @@ const styles = StyleSheet.create({
   emptyText: { fontSize: 13.5, textAlign: 'center', lineHeight: 19, marginBottom: 8 },
   bigButton: { alignSelf: 'stretch', paddingVertical: 13, borderRadius: 10, alignItems: 'center' },
   bigButtonText: { color: '#fff', fontWeight: '700', fontSize: 14.5 },
-  counterButton: { borderWidth: 1, borderRadius: 10, paddingVertical: 10, alignItems: 'center', marginBottom: 10 },
-  counterButtonText: { fontWeight: '700', fontSize: 13.5 },
+  toolRow: { flexDirection: 'row', gap: 6, marginBottom: 10 },
+  toolButton: { flex: 1, borderWidth: 1, borderRadius: 10, paddingVertical: 10, paddingHorizontal: 4, alignItems: 'center' },
+  toolButtonText: { fontWeight: '700', fontSize: 12.5 },
   outlineButton: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, borderWidth: 1 },
   outlineButtonText: { fontWeight: '700', fontSize: 13 },
   tick: { width: 24, height: 24, borderRadius: 6, borderWidth: 2, alignItems: 'center', justifyContent: 'center' },

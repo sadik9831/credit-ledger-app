@@ -154,6 +154,7 @@ export function ItemDetailsView({ item, userId, onBack, onEdit }: Props) {
                   item.rack && `Rack ${item.rack}`,
                   item.minStock ? `Min ${formatStock(item.minStock, item)}` : 'No minimum set',
                   item.buyUnit && item.buyUnitQty ? `1 ${item.buyUnit} = ${packSizeText(item.buyUnitQty, item.unit)}` : '',
+                  item.checkedAt ? `Checked ${formatDate(item.checkedAt)}` : '',
                 ]
                   .filter(Boolean)
                   .join(' · ')}

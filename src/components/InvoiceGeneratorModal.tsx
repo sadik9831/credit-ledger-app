@@ -549,10 +549,13 @@ export function InvoiceGeneratorModal({
             .map((i) => {
               // A pack (1 Can) takes its quantity out of stock (26 L)
               const perUnit = Number(i.perUnit) > 0 ? Number(i.perUnit) : 1;
+              const unitPrice = (parseFloat(i.price) || 0) / perUnit;
               return {
                 itemId: i.itemId as string,
                 qty: -round3((parseFloat(i.quantity) || 0) * perUnit),
-                unitPrice: (parseFloat(i.price) || 0) / perUnit,
+                unitPrice,
+                // Before GST and after the discount, for the profit report ("prices include GST": the GST is taken out)
+                netPrice: (inclusive ? unitPrice / (1 + taxRate / 100) : unitPrice) * (subtotal > 0 ? taxable / subtotal : 1),
               };
             }),
           oldMoves,

@@ -9,6 +9,7 @@ import {
   Modal,
 } from 'react-native';
 import { useState, useEffect, useContext } from 'react';
+import { router } from 'expo-router';
 import { db } from '../../firebaseConfig';
 import {
   collection,
@@ -498,6 +499,19 @@ export default function ReportsScreen() {
       <ScrollView style={styles.content} showsVerticalScrollIndicator={false}>
         {/* GST bills of a month in one PDF (GST audit / return) */}
         {user ? <GstBillsCard userId={user.uid} /> : null}
+
+        {/* Stock reports (order list, profit, dead stock, value, counter sales) live on the Stock screen */}
+        <TouchableOpacity
+          style={[styles.stockReportsLink, { backgroundColor: colors.card, borderColor: colors.border }]}
+          onPress={() => router.push({ pathname: '/(app)/stock', params: { list: String(Date.now()), filter: '', view: 'reports' } })}
+          accessibilityRole="button"
+        >
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.stockReportsTitle, { color: colors.text }]}>📦 Stock reports</Text>
+            <Text style={[styles.stockReportsSub, { color: colors.textSecondary }]}>Order list · profit · dead stock · stock value · counter sales</Text>
+          </View>
+          <Text style={{ fontSize: 20, color: colors.textSecondary }}>›</Text>
+        </TouchableOpacity>
 
         {/* Top Control Bar: Search & Single Unified Export Button */}
         <View style={styles.topControlSection}>
@@ -1072,6 +1086,18 @@ export default function ReportsScreen() {
 }
 
 const styles = StyleSheet.create({
+  stockReportsLink: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    marginBottom: 14,
+  },
+  stockReportsTitle: { fontSize: 15, fontWeight: '700' },
+  stockReportsSub: { fontSize: 12, marginTop: 2 },
   container: {
     flex: 1,
   },
