@@ -12,6 +12,7 @@ import {
   View,
 } from 'react-native';
 import { useTheme } from '../../context/ThemeContext';
+import { SheetContent } from '../SheetContent';
 import { formatDateInputAsTyping, formatDateToDMY, parseDateInput } from '../../utils/dateFilters';
 import { useStockGroups } from '../../hooks/useStockGroups';
 import { NewGroupInput } from './NewGroupInput';
@@ -48,6 +49,7 @@ export type BillLineAction = 'stock' | 'new' | 'skip';
 
 export interface BillPdfLine {
   action: BillLineAction;
+  hsn?: string;
   /** action 'stock' */
   itemId?: string;
   /** action 'new': the item card to add */
@@ -94,6 +96,7 @@ interface Props {
 /** A line being checked: the figures as typed (they can be corrected), the new item's choices */
 interface EditLine {
   action: BillLineAction;
+  hsn?: string;
   itemId?: string;
   billName: string;
   billUnit?: StockUnit;
@@ -132,11 +135,12 @@ export function BillPdfModal({ bill, stockItems, mode = 'purchase', vendorName, 
   const [addItems, setAddItems] = useState(bill.items.length > 0);
   const [lines, setLines] = useState<EditLine[]>(() =>
     bill.items.map((line) => {
-      const match = matchStockItem(line.name, stockItems);
+      const match = matchStockItem(line.name, stockItems, line.unit);
       return {
         action: match ? 'stock' : 'new',
         itemId: match?.item.id,
         billName: line.name,
+        hsn: line.hsn,
         billUnit: line.unit,
         gstRate: line.gstRate,
         alt: line.alt,
@@ -149,7 +153,7 @@ export function BillPdfModal({ bill, stockItems, mode = 'purchase', vendorName, 
     })
   );
   const [sureIds] = useState(
-    () => new Set(bill.items.map((line) => matchStockItem(line.name, stockItems)).filter((m) => m?.sure).map((m) => m!.item.id))
+    () => new Set(bill.items.map((line) => matchStockItem(line.name, stockItems, line.unit)).filter((m) => m?.sure).map((m) => m!.item.id))
   );
   // Line whose stock item is being picked (search box open)
   const [picking, setPicking] = useState<number | null>(null);
@@ -168,7 +172,7 @@ export function BillPdfModal({ bill, stockItems, mode = 'purchase', vendorName, 
   const parsedOf = (l: EditLine): ParsedBillItem => {
     const qty = qtyOf(l);
     const rate = rateOf(l);
-    return { name: l.billName, qty, unit: l.billUnit, rate, amount: round2(qty * rate), gstRate: l.gstRate, alt: altOf(l, qty, rate) };
+    return { name: l.billName.trim(), hsn: l.hsn, qty, unit: l.billUnit, rate, amount: round2(qty * rate), gstRate: l.gstRate, alt: altOf(l, qty, rate) };
   };
   const newItemOf = (l: EditLine): NewBillItem => {
     const packQty = parseNumber(l.packText);
@@ -226,6 +230,14 @@ export function BillPdfModal({ bill, stockItems, mode = 'purchase', vendorName, 
       return;
     }
     if (adding) {
+      if (kept.some((l) => !l.billName.trim())) {
+        showMessage('Check item names', 'Enter a description for each item you want to keep.');
+        return;
+      }
+      if (kept.some((l) => l.hsn && !/^(?:\d{4}|\d{6}|\d{8})$/.test(l.hsn))) {
+        showMessage('Check HSN', 'Use 4, 6 or 8 digits, or clear the HSN field.');
+        return;
+      }
       const badFigure = kept.find((l) => !(qtyOf(l) > 0) || !(rateOf(l) >= 0));
       if (badFigure) {
         showMessage('Check the figures', `Enter the quantity and rate of "${badFigure.billName}" as numbers.`);
@@ -256,7 +268,8 @@ export function BillPdfModal({ bill, stockItems, mode = 'purchase', vendorName, 
           action: l.action,
           itemId: l.action === 'stock' ? l.itemId : undefined,
           newItem: l.action === 'new' ? newItemOf(l) : undefined,
-          billName: l.billName,
+          billName: parsed.name,
+          hsn: parsed.hsn,
           qty: parsed.qty,
           billUnit: l.billUnit,
           alt: parsed.alt,
@@ -278,7 +291,7 @@ export function BillPdfModal({ bill, stockItems, mode = 'purchase', vendorName, 
         style={[s.modalOverlay, { backgroundColor: colors.modalOverlay }]}
       >
         <Pressable style={s.modalBackdrop} onPress={onClose} accessibilityLabel="Close" />
-        <View style={[s.modalContent, { backgroundColor: colors.surface, height: '92%' }]}>
+        <SheetContent style={{ height: '92%' }}>
           <Text style={[s.modalTitle, { color: colors.text }]}>{title}</Text>
           <Text style={[s.modalSubtitle, { color: colors.textSecondary }]}>{subtitle}</Text>
           <ScrollView style={{ flex: 1 }} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
@@ -357,7 +370,7 @@ export function BillPdfModal({ bill, stockItems, mode = 'purchase', vendorName, 
                   const figuresOk = qty > 0 && rate >= 0;
                   return (
                     <View
-                      key={`${index}-${line.billName}`}
+                      key={index}
                       style={{
                         borderWidth: 1,
                         borderColor: colors.border,
@@ -368,12 +381,36 @@ export function BillPdfModal({ bill, stockItems, mode = 'purchase', vendorName, 
                         opacity: line.action === 'skip' ? 0.6 : 1,
                       }}
                     >
-                      <Text style={{ fontSize: 13.5, fontWeight: '700', color: colors.text }}>{line.billName}</Text>
+                      {newItem ? (
+                        <TextInput
+                          style={[...smallInput, { fontWeight: '700' }]}
+                          value={line.billName}
+                          onChangeText={(billName) => setLine(index, { billName })}
+                          accessibilityLabel={`Item ${index + 1} description and size`}
+                          placeholder="Item name and size"
+                          multiline
+                        />
+                      ) : (
+                        <Text style={{ fontSize: 13.5, fontWeight: '700', color: colors.text }}>{line.billName}</Text>
+                      )}
+                      {line.hsn !== undefined ? (
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 6 }}>
+                          <Text style={{ color: colors.textSecondary, fontSize: 12 }}>HSN</Text>
+                          <TextInput
+                            style={[...smallInput, { width: 106 }]}
+                            value={line.hsn}
+                            onChangeText={(hsn) => setLine(index, { hsn: hsn.replace(/\D/g, '') })}
+                            maxLength={8}
+                            keyboardType="number-pad"
+                            accessibilityLabel={'HSN of ' + line.billName}
+                          />
+                        </View>
+                      ) : null}
 
                       {/* Quantity × rate, as on the bill: corrected here when it was read wrong */}
                       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 6 }}>
                         <TextInput
-                          style={[...smallInput, { width: 74 }]}
+                          style={[...smallInput, { flex: 0.7, minWidth: 44 }]}
                           value={line.qtyText}
                           onChangeText={(qtyText) => setLine(index, { qtyText })}
                           keyboardType="decimal-pad"
@@ -381,13 +418,13 @@ export function BillPdfModal({ bill, stockItems, mode = 'purchase', vendorName, 
                         />
                         <Text style={{ fontSize: 12.5, color: colors.textSecondary }}>{`${billUnit ? `${billUnit} ` : ''}× ₹`}</Text>
                         <TextInput
-                          style={[...smallInput, { width: 96 }]}
+                          style={[...smallInput, { flex: 1, minWidth: 64 }]}
                           value={line.rateText}
                           onChangeText={(rateText) => setLine(index, { rateText })}
                           keyboardType="decimal-pad"
                           accessibilityLabel={`Rate of ${line.billName}`}
                         />
-                        <Text style={{ flex: 1, fontSize: 12.5, color: colors.textSecondary, textAlign: 'right' }} numberOfLines={1}>
+                        <Text style={{ flex: 1, fontSize: 12.5, color: colors.textSecondary, textAlign: 'right' }}>
                           {figuresOk ? `= ${formatRupees(qty * rate)}` : ''}
                         </Text>
                       </View>
@@ -520,7 +557,7 @@ export function BillPdfModal({ bill, stockItems, mode = 'purchase', vendorName, 
               <Text style={[s.buttonText, { color: '#fff' }]}>{stockMode ? 'Add to stock' : 'Fill the purchase'}</Text>
             </TouchableOpacity>
           </View>
-        </View>
+        </SheetContent>
       </KeyboardAvoidingView>
     </Modal>
   );

@@ -3,6 +3,7 @@ import { ActivityIndicator, Modal, Pressable, ScrollView, Text, TouchableOpacity
 import { collection, getDocs, query, where } from '../../firebase/firestore';
 import { db } from '../../firebaseConfig';
 import { useTheme } from '../../context/ThemeContext';
+import { SheetContent } from '../SheetContent';
 import { getTransactionTimestamp } from '../../utils/dateFilters';
 import {
   DEFAULT_GST_RATE,
@@ -201,7 +202,7 @@ export function StartFromInvoicesModal({ visible, userId, existingNames, onClose
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
       <View style={[s.modalOverlay, { backgroundColor: colors.modalOverlay }]}>
         <Pressable style={s.modalBackdrop} onPress={onClose} accessibilityLabel="Close" />
-        <View style={[s.modalContent, { backgroundColor: colors.surface, height: '92%' }]}>
+        <SheetContent style={{ height: '92%' }}>
           <Text style={[s.modalTitle, { color: colors.text }]}>Start from my old invoices</Text>
           {loading ? (
             <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10 }}>
@@ -241,7 +242,7 @@ export function StartFromInvoicesModal({ visible, userId, existingNames, onClose
               <Text style={[s.buttonText, { color: '#fff' }]}>{toAdd ? `Add ${toAdd}` : 'Add'}</Text>
             </TouchableOpacity>
           </View>
-        </View>
+        </SheetContent>
       </View>
     </Modal>
   );

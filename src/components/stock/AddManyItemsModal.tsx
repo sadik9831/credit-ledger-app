@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { useTheme } from '../../context/ThemeContext';
+import { SheetContent } from '../SheetContent';
 import {
   DEFAULT_GST_RATE,
   FT_PER_M,
@@ -130,7 +131,7 @@ export function AddManyItemsModal({ existingNames, groups, onClose, onAdd }: Pro
         style={[s.modalOverlay, { backgroundColor: colors.modalOverlay }]}
       >
         <Pressable style={s.modalBackdrop} onPress={onClose} accessibilityLabel="Close" />
-        <View style={[s.modalContent, { backgroundColor: colors.surface }]}>
+        <SheetContent>
           <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
             <Text style={[s.modalTitle, { color: colors.text }]}>Add many items</Text>
             <Text style={[s.modalSubtitle, { color: colors.textSecondary }]}>
@@ -244,7 +245,7 @@ export function AddManyItemsModal({ existingNames, groups, onClose, onAdd }: Pro
               </TouchableOpacity>
             </View>
           </ScrollView>
-        </View>
+        </SheetContent>
       </KeyboardAvoidingView>
     </Modal>
   );

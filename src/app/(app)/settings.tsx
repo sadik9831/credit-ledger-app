@@ -12,6 +12,7 @@ import {
 import { useState, useContext } from 'react';
 import { AuthContext } from '../../context/AuthContext';
 import { useTheme, ThemeMode } from '../../context/ThemeContext';
+import { SheetContent } from '../../components/SheetContent';
 import { useBusiness } from '../../context/BusinessContext';
 import { signOut, sendPasswordResetEmail } from '../../firebase/auth';
 import { auth, db } from '../../firebaseConfig';
@@ -767,7 +768,7 @@ export default function SettingsScreen() {
       {/* Edit Business Profile Modal */}
       <Modal visible={showProfileModal} transparent animationType="slide" onRequestClose={() => setShowProfileModal(false)}>
         <View style={[styles.modalOverlay, { backgroundColor: colors.modalOverlay }]}>
-          <View style={[styles.modalContent, { backgroundColor: colors.surface }]}>
+          <SheetContent>
             <Text style={[styles.modalTitle, { color: colors.text }]}>
               Edit Business Profile
             </Text>
@@ -887,14 +888,14 @@ export default function SettingsScreen() {
                 </Text>
               </TouchableOpacity>
             </View>
-          </View>
+          </SheetContent>
         </View>
       </Modal>
 
       {/* Database Architecture & Storage Explainer Modal */}
       <Modal visible={showDbInfoModal} transparent animationType="slide" onRequestClose={() => setShowDbInfoModal(false)}>
         <View style={[styles.modalOverlay, { backgroundColor: colors.modalOverlay }]}>
-          <View style={[styles.modalContent, { backgroundColor: colors.surface, maxHeight: '85%' }]}>
+          <SheetContent style={{ maxHeight: '85%' }}>
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
               <Text style={[styles.modalTitle, { color: colors.text }]}>
                 🗄️ Database & Cloud Storage
@@ -973,7 +974,7 @@ export default function SettingsScreen() {
                 <Text style={styles.submitButtonText}>Close</Text>
               </TouchableOpacity>
             </ScrollView>
-          </View>
+          </SheetContent>
         </View>
       </Modal>
     </ScrollView>
@@ -1099,12 +1100,6 @@ const styles = StyleSheet.create({
   modalOverlay: {
     flex: 1,
     justifyContent: 'flex-end',
-  },
-  modalContent: {
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
-    padding: 20,
-    paddingBottom: 30,
   },
   modalTitle: {
     fontSize: 18,

@@ -1,7 +1,7 @@
 /**
  * Reading a vendor's bill from a PDF made by billing software (Tally, Vyapar, Busy, myBillBook…):
  * the PDF's text with its positions → bill no, date, items, GST and total. Pure logic: the text
- * comes from PdfTextReader (pdf.js), or for a photo of a bill from ImageTextReader (Tesseract),
+ * comes from PDF.js, or for a photo of a bill from Tesseract,
  * which gives the words with their positions in the same shape.
  *
  * Items are found under the table heading (Description / Qty / Rate / Amount …): each number is
@@ -111,6 +111,9 @@ const UNIT_WORDS: [RegExp, StockUnit][] = [
   [/^(l|lt|ltr|ltrs|litre|litres|liter|liters)$/i, 'l'],
   [/^(set|sets)$/i, 'set'],
   [/^(box|boxes|bx)$/i, 'box'],
+  [/^bags?$/i, 'bag'],
+  [/^tins?$/i, 'tin'],
+  [/^(packs?|packets?|pkts?|pks?)$/i, 'pack'],
 ];
 
 /** "MTR" → 'm', "Nos" → 'pcs' (undefined when it is not a unit). */
@@ -172,6 +175,7 @@ export function findDate(text: string): Date | undefined {
 export interface ParsedBillItem {
   /** As printed on the bill */
   name: string;
+  hsn?: string;
   /** In `unit` (as on the bill) */
   qty: number;
   unit?: StockUnit;
@@ -271,9 +275,29 @@ const TABLE_END = /^(total|sub\s*total|grand\s*total|taxable|cgst|sgst|igst|roun
 const TOTAL_LINE = /(grand\s*total|total\s*amount|invoice\s*(total|value|amount)|net\s*(amount|payable|total)|amount\s*payable|bill\s*amount|^total\b|\btotal\b)/i;
 const LETTERS = /[a-z]{2,}/i;
 
-/** Name text: the HSN code is taken off its end when it got joined to the name. */
+const PACK_SIZE = /(?:^|\s|[-–—])(\d+(?:\.\d+)?)\s*(kgs?|kilos?|gms?|g|ml|ltrs?|l|lit(?:re|er)s?)\.?$/i;
+
+/** Join only adjacent number + measurement fragments, leaving the other columns intact. */
+function joinMeasurements(cells: PdfCell[], rightEdge = Infinity): PdfCell[] {
+  const result: PdfCell[] = [];
+  for (const cell of cells) {
+    const prev = result[result.length - 1];
+    if (prev && cell.end <= rightEdge && /^\d+(?:\.\d+)?$/.test(prev.text) && /^[a-z]+\.?$/i.test(cell.text) &&
+        PACK_SIZE.test(prev.text + ' ' + cell.text)) {
+      result[result.length - 1] = { x: prev.x, end: cell.end, text: prev.text + ' ' + cell.text };
+    } else result.push(cell);
+  }
+  return result;
+}
+
+/** Normalise OCR dash fragments and spacing only before a trailing pack size. */
 function cleanName(text: string): string {
-  return tidyItemName(text.replace(/\s+\d{6,8}$/, ''));
+  const name = tidyItemName(text.replace(/\s+\d{6,8}$/, ''));
+  const size = name.match(PACK_SIZE);
+  if (!size || !size.index) return name;
+  const prefix = name.slice(0, size.index).replace(/[\s–—-]+$/, '');
+  const unit = unitFromWord(size[2]);
+  return prefix + ' – ' + size[1] + ' ' + (unit === 'l' ? 'L' : unit ?? size[2].toLowerCase());
 }
 
 /** Works out one item from its quantity, rate, amount and GST % (whichever the bill has). */
@@ -309,10 +333,10 @@ function itemsFromTable(lines: PdfLine[], header: { index: number; columns: Head
     const byColumn = new Map<Column, string[]>();
     const nameParts: string[] = [];
     let ownSerialCell = false;
-    for (const cell of line.cells) {
+    for (const cell of joinMeasurements(line.cells, firstNumberColumnX + 2)) {
       let col = columnOf(cell, header.columns);
-      // Text left of the number columns is part of the description
-      if (cell.end <= firstNumberColumnX + 2 && LETTERS.test(cell.text)) col = 'name';
+      // A smudged row number can look like letters (e.g. "5" read as "LS").
+      if (col !== 'sno' && cell.end <= firstNumberColumnX + 2 && (LETTERS.test(cell.text) || PACK_SIZE.test(cell.text))) col = 'name';
       if (col === 'sno') ownSerialCell = true;
       if (col === 'name') nameParts.push(cell.text);
       else if (col) byColumn.set(col, [...(byColumn.get(col) ?? []), cell.text]);
@@ -320,6 +344,7 @@ function itemsFromTable(lines: PdfLine[], header: { index: number; columns: Head
     // A serial number stuck to the name is taken off ("1. Hose"); a name starting with a number
     // stays when the serial number has its own cell ("68 Oil")
     const joinedName = nameParts.join(' ');
+    const hsn = byColumn.get('hsn')?.join('').match(/^(?:\d{4}|\d{6}|\d{8})$/)?.[0];
     const nameText = ownSerialCell ? joinedName : joinedName.replace(/^\d{1,3}[.)]?\s+/, '');
     if (TABLE_END.test(nameText) || (!nameText && TABLE_END.test(line.cells[0]?.text ?? ''))) {
       if (items.length) break;
@@ -361,6 +386,7 @@ function itemsFromTable(lines: PdfLine[], header: { index: number; columns: Head
     lastItemLine = i;
     items.push({
       name: cleanName(nameText),
+      ...(hsn ? { hsn } : {}),
       qty: round3(qty > 0 ? qty : totalQty),
       unit: qty > 0 ? unit : totalUnit,
       rate: round2(figures.rate),
@@ -380,33 +406,40 @@ function itemsByArithmetic(lines: PdfLine[]): ParsedBillItem[] {
   // A cell that is only a quantity or a rate ("180 kg", "150 / kg", "3,500 / unit") is not a name;
   // "68 Oil" is
   const figureOnly =
-    /^[\s₹]*[\d.,]+\s*(\/\s*)?(kgs?|kilos?|gms?|g|ltrs?|l|lit(re|er)s?|nos?|pcs?|pieces?|mtrs?|m|metres?|meters?|ft|feet|units?|each|ea|sets?|box(es)?|rolls?|cans?|pairs?|doz)?\.?\s*$/i;
+    /^[\s₹]*[\d.,]+\s*(\/\s*)?(kgs?|kilos?|gms?|g|ml|ltrs?|l|lit(re|er)s?|nos?|pcs?|pieces?|mtrs?|m|metres?|meters?|ft|feet|units?|each|ea|sets?|box(es)?|bags?|tins?|packs?|packets?|pkts?|pks?|rolls?|cans?|pairs?|doz)?\.?\s*$/i;
   for (const line of lines) {
     // A unit on its own ("MTR", "kg" in the "per" column) is not part of the name either
-    const nameCells = line.cells.filter((c) => LETTERS.test(c.text) && !figureOnly.test(c.text) && !unitFromWord(c.text));
+    const cells = joinMeasurements(line.cells);
+    const nameCells = cells.filter((c) => LETTERS.test(c.text) && !figureOnly.test(c.text) && !unitFromWord(c.text));
     if (!nameCells.length || TOTAL_LINE.test(line.text) || TABLE_END.test(nameCells[0].text)) continue;
     const ownSerial = line.cells.some((c) => c.x < nameCells[0].x && /^\d{1,3}[.)]?$/.test(c.text.trim()));
-    const afterName = line.cells.filter((c) => c.x > nameCells[0].x && !nameCells.includes(c));
+    const afterName = cells.filter((c) => c.x > nameCells[0].x && !nameCells.includes(c));
     const numbers = afterName.flatMap((c, i) => {
       const found = cellNumbers(c.text);
       // "120.00 | MTR": the unit in the next cell belongs to the number before it
       const unitNext = unitFromWord(afterName[i + 1]?.text);
       const last = found[found.length - 1];
       if (unitNext && last && !last.unit && !last.percent) last.unit = unitNext;
-      return found;
+      return found.map((n) => ({ ...n, cell: c }));
     });
     const plain = numbers.filter((n) => !n.percent);
     let found: ParsedBillItem | undefined;
     // The amount is one of the last numbers; qty and rate come before it
     for (let a = plain.length - 1; a >= 2 && !found; a--) {
-      for (let q = 0; q < a && !found; q++) {
+      // Prefer the quantity closest to the rate when the pack size happens
+      // to be the same number as the quantity.
+      for (let q = a - 2; q >= 0 && !found; q--) {
         for (let r = q + 1; r < a && !found; r++) {
           const qty = plain[q].value;
           const rate = plain[r].value;
           const amount = plain[a].value;
           if (qty > 0 && rate > 0 && amount > 0 && Math.abs(qty * rate - amount) <= Math.max(0.5, amount * 0.005)) {
+            // The measured size before the billed quantity belongs to the
+            // product. Never append the HSN, the quantity or its unit.
+            const description = nameCells.map((c) => c.text).join(' ');
+            const size = afterName.find((c) => c.x < plain[q].cell.x && PACK_SIZE.test(c.text));
             found = {
-              name: nameCells.map((c) => c.text).join(' '),
+              name: size && !PACK_SIZE.test(description) ? description + ' ' + size.text : description,
               qty: round3(qty),
               unit: plain[q].unit ?? plain[r].unit,
               rate: round2(rate),
@@ -511,7 +544,7 @@ export function parseBillText(lines: PdfLine[]): ParsedBill {
     // "CGST 9%", "CGST OUTPUT @ 9%", "IGST @18 %"
     const igst = text.match(/igst[a-z\s@:]{0,20}?(\d{1,2}(?:\.\d+)?)\s*%/i);
     const cgst = text.match(/cgst[a-z\s@:]{0,20}?(\d{1,2}(?:\.\d+)?)\s*%/i);
-    const gst = text.match(/\bgst[a-z\s@:]{0,12}?(\d{1,2}(?:\.\d+)?)\s*%/i);
+    const gst = text.match(/\bgst[a-z\s@:]{0,12}?\(?\s*(\d{1,2}(?:\.\d+)?)\s*%/i);
     if (igst) gstRate = snapGstRate(Number(igst[1]));
     else if (cgst) gstRate = snapGstRate(Number(cgst[1]) * 2);
     else if (gst) gstRate = snapGstRate(Number(gst[1]));
@@ -538,7 +571,8 @@ export function billAddsUp(bill: ParsedBill): boolean {
 /** Of two readings of the same photo, the one to show: the one that adds up, else more items. */
 export function betterBillReading(a: ParsedBill, b: ParsedBill): ParsedBill {
   const score = (bill: ParsedBill) =>
-    (billAddsUp(bill) ? 1000 : 0) + bill.items.length * 10 + (bill.billNo ? 1 : 0) + (bill.date ? 1 : 0) + (bill.total ? 1 : 0);
+    (billAddsUp(bill) ? 1000 : 0) + bill.items.length * 10 + (bill.billNo ? 1 : 0) + (bill.date ? 1 : 0) +
+    (bill.total ? 2 : 0) + (bill.hasText ? 1 : 0);
   return score(b) > score(a) ? b : a;
 }
 
@@ -591,9 +625,11 @@ export interface BillItemMatch {
  * The stock item a bill line is (best guess). Sizes must agree: "1/2" never matches "3/8".
  * A name remembered from an earlier bill (billNames) always matches.
  */
-export function matchStockItem(billName: string, items: StockItem[]): BillItemMatch | undefined {
+export function matchStockItem(billName: string, items: StockItem[], billUnit?: StockUnit): BillItemMatch | undefined {
   const key = itemNameKey(billName);
   if (!key) return undefined;
+  // A 15 L tin is one tin. Matching a loose litre stock card would add only one litre.
+  if (isPackageUnit(billUnit)) items = items.filter((item) => item.unit === billUnit);
   const sure = items.find(
     (i) => !i.isService && (itemNameKey(i.name) === key || (i.billNames || []).some((n) => itemNameKey(n) === key))
   );
@@ -623,12 +659,18 @@ export function matchStockItem(billName: string, items: StockItem[]): BillItemMa
   return best && bestScore >= 0.5 ? { item: best, sure: false } : undefined;
 }
 
+function isPackageUnit(unit?: StockUnit): boolean {
+  return unit === 'bag' || unit === 'tin' || unit === 'pack';
+}
+
 /**
  * Group of a new item from a bill: guessed from its name; a name with a weight ("Red 18 kg")
  * billed by the kg, or from a grease / oil vendor, is a grease.
  */
 export function billItemGroup(name: string, line: Pick<ParsedBillItem, 'unit' | 'alt'>, vendorName?: string): string {
   const group = guessGroup(name, 'item');
+  // Don't turn packaged goods like sunflower oil into loose lubricant stock.
+  if (isPackageUnit(line.unit)) return groupPackKind(group) ? OTHERS_GROUP : group;
   const pack = lubricantPack(name);
   if (group === 'Lubricants' && pack?.unit === 'kg') return GREASE_GROUP;
   if (group !== OTHERS_GROUP) return group;
@@ -639,7 +681,7 @@ export function billItemGroup(name: string, line: Pick<ParsedBillItem, 'unit' | 
   return group;
 }
 
-export type NewBillItem = Pick<StockItem, 'name' | 'group' | 'unit' | 'brand' | 'gstRate' | 'buyUnit' | 'buyUnitQty' | 'sellUnit'>;
+export type NewBillItem = Pick<StockItem, 'name' | 'hsn' | 'group' | 'unit' | 'brand' | 'gstRate' | 'buyUnit' | 'buyUnitQty' | 'sellUnit'>;
 
 /**
  * A new stock item for a bill line nobody has yet: the bill's name, a guessed (or chosen) group,
@@ -652,6 +694,7 @@ export function newItemFromBill(
   options: { vendorName?: string; group?: string; packQty?: number } = {}
 ): NewBillItem {
   const name = tidyItemName(line.name);
+  const identity = { name, ...(line.hsn ? { hsn: line.hsn } : {}) };
   const group = options.group ? normalizeGroup(options.group) : billItemGroup(name, line, options.vendorName);
   // A bill without GST (a quotation) says nothing about the item's GST
   const gst = line.gstRate ?? (gstRate ? gstRate : undefined) ?? DEFAULT_GST_RATE;
@@ -660,15 +703,15 @@ export function newItemFromBill(
     // An oil whose name gives its can ("… (26 LTR)"): counted in litres, bought and sold by the can
     const fromName = lubricantPack(name);
     if (options.packQty && options.packQty > 0) {
-      return { name, group, unit: kind.unit, buyUnit: kind.label, buyUnitQty: options.packQty, sellUnit: 'pack', gstRate: gst };
+      return { ...identity, group, unit: kind.unit, buyUnit: kind.label, buyUnitQty: options.packQty, sellUnit: 'pack', gstRate: gst };
     }
-    if (fromName) return { name, group, ...fromName, sellUnit: 'pack', gstRate: gst };
+    if (fromName) return { ...identity, group, ...fromName, sellUnit: 'pack', gstRate: gst };
     // Size not known yet: by the litre / kg when the bill gives it so, else the size is asked
-    return { name, group, unit: kind.unit, buyUnit: kind.label, sellUnit: 'pack', gstRate: gst };
+    return { ...identity, group, unit: kind.unit, buyUnit: kind.label, sellUnit: 'pack', gstRate: gst };
   }
   const unit: StockUnit = group === HOSE_GROUP && (line.unit === 'm' || line.unit === 'ft' || !line.unit) ? 'ft' : (line.unit ?? 'pcs');
   return {
-    name,
+    ...identity,
     group,
     unit,
     ...(group === HOSE_GROUP ? { brand: HOSE_BRAND } : {}),
@@ -721,6 +764,6 @@ export function unitChoiceForBill(
   if (billUnit === 'm' && item.unit === 'ft') return 'm';
   if (billUnit === 'ft' && item.unit === 'm') return 'ft';
   // "2 NOS" of oil counted in litres: 2 cans (the item's pack)
-  if (packOf(item) && (billUnit === 'pcs' || billUnit === 'set' || billUnit === 'box')) return 'buy';
+  if (packOf(item) && (billUnit === 'pcs' || billUnit === 'set' || billUnit === 'box' || isPackageUnit(billUnit))) return 'buy';
   return '';
 }

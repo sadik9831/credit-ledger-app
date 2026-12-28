@@ -12,6 +12,7 @@ import {
   View,
 } from 'react-native';
 import { useTheme } from '../../context/ThemeContext';
+import { SheetContent } from '../SheetContent';
 import { formatDateInputAsTyping, formatDateToDMY, parseDateInput } from '../../utils/dateFilters';
 import {
   DEFAULT_GST_RATE,
@@ -343,7 +344,7 @@ export function ItemFormModal({ visible, item, allItems, onClose, onSubmit, onDe
         style={[s.modalOverlay, { backgroundColor: colors.modalOverlay }]}
       >
         <Pressable style={s.modalBackdrop} onPress={onClose} accessibilityLabel="Close" />
-        <View style={[s.modalContent, { backgroundColor: colors.surface }]}>
+        <SheetContent>
           <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
             <Text style={[s.modalTitle, { color: colors.text, marginBottom: 12 }]}>{isNew ? 'New item' : 'Edit item'}</Text>
 
@@ -379,7 +380,7 @@ export function ItemFormModal({ visible, item, allItems, onClose, onSubmit, onDe
                 <View style={s.chips}>
                   {STOCK_UNITS.map((u) => chip(u.label, !form.sellInPack && form.unit === u.id, () => pickSoldIn(u.id), u.id))}
                   {SALE_PACKS.map((p) => chip(p.label, soldByStdPack && packKind === p, () => pickSoldIn(p.id), p.id))}
-                  {form.sellInPack && packLabel && !packKind ? chip(packLabel, true, () => undefined, 'pack') : null}
+                  {form.sellInPack && packLabel && !packKind ? chip(packLabel, true, () => undefined, 'custom-pack') : null}
                 </View>
                 {form.unit === 'ft' && !form.sellInPack ? (
                   <View style={[s.row, { alignItems: 'center', marginTop: -4, marginBottom: 12 }]}>
@@ -589,7 +590,7 @@ export function ItemFormModal({ visible, item, allItems, onClose, onSubmit, onDe
               </TouchableOpacity>
             )}
           </ScrollView>
-        </View>
+        </SheetContent>
       </KeyboardAvoidingView>
     </Modal>
   );

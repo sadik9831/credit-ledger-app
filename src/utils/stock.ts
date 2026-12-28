@@ -15,7 +15,7 @@ import { getTransactionTimestamp } from './dateFilters';
 export const STOCK_ITEMS = 'stock_items';
 export const STOCK_MOVES = 'stock_moves';
 
-export type StockUnit = 'pcs' | 'ft' | 'm' | 'l' | 'kg' | 'set' | 'box';
+export type StockUnit = 'pcs' | 'ft' | 'm' | 'l' | 'kg' | 'set' | 'box' | 'bag' | 'tin' | 'pack';
 
 export const STOCK_UNITS: { id: StockUnit; label: string; short: string }[] = [
   { id: 'pcs', label: 'Pcs', short: 'pcs' },
@@ -25,6 +25,9 @@ export const STOCK_UNITS: { id: StockUnit; label: string; short: string }[] = [
   { id: 'kg', label: 'Kg', short: 'kg' },
   { id: 'set', label: 'Set', short: 'set' },
   { id: 'box', label: 'Box', short: 'box' },
+  { id: 'bag', label: 'Bag', short: 'bag' },
+  { id: 'tin', label: 'Tin', short: 'tin' },
+  { id: 'pack', label: 'Pack', short: 'pack' },
 ];
 
 export const unitShort = (unit?: string) => STOCK_UNITS.find((u) => u.id === unit)?.short ?? (unit || 'pcs');
@@ -302,6 +305,9 @@ export function sellPriceFor(item: Pick<StockItem, 'sellPrice' | 'priceIncludesG
 
 /** A line on a purchase bill or counter sale, as typed (qty and rate as text; rate per the chosen unit). */
 export interface EditableStockLine {
+  /** Preserve the original vendor description even when linked to a local stock alias. */
+  billName?: string;
+  hsn?: string;
   key: string;
   itemId: string;
   qty: string;

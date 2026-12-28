@@ -17,6 +17,7 @@ import { db } from '../firebaseConfig';
 import { collection, deleteField, doc, writeBatch, query, where, getDocs } from '../firebase/firestore';
 import { useBusiness } from '../context/BusinessContext';
 import { useTheme } from '../context/ThemeContext';
+import { SheetContent } from './SheetContent';
 import { formatDateToDMY, parseDateInput, formatDateInputAsTyping } from '../utils/dateFilters';
 import { shareAppInvoicePdf } from '../utils/appInvoicePdf';
 import { toTitleCase, formatIndianAmount } from '../utils/textFormatting';
@@ -721,7 +722,7 @@ export function InvoiceGeneratorModal({
         style={[styles.modalOverlay, { backgroundColor: colors.modalOverlay }]}
         behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       >
-        <View style={[styles.modalContent, { backgroundColor: colors.surface }]}>
+        <SheetContent style={styles.modalContent}>
           {/* Header */}
           <View style={[styles.modalHeader, { borderBottomColor: colors.border }]}>
             <View style={{ flex: 1 }}>
@@ -1288,7 +1289,7 @@ export function InvoiceGeneratorModal({
               </Text>
             </TouchableOpacity>
           </View>
-        </View>
+        </SheetContent>
       </KeyboardAvoidingView>
       {visible && assemblyFor && (
         <HoseAssemblyModal
@@ -1313,8 +1314,7 @@ const styles = StyleSheet.create({
   },
   modalContent: {
     maxHeight: '94%',
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
+    padding: 0,
     paddingTop: 16,
   },
   modalHeader: {
@@ -1535,7 +1535,8 @@ const styles = StyleSheet.create({
   },
   actionRow: {
     flexDirection: 'row',
-    padding: 16,
+    paddingHorizontal: 16,
+    paddingTop: 16,
     borderTopWidth: 1,
     gap: 10,
   },

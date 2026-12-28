@@ -23,6 +23,7 @@ import {
 } from '../../firebase/firestore';
 import { AuthContext } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
+import { SheetContent } from '../../components/SheetContent';
 import { useBusiness } from '../../context/BusinessContext';
 import { useRouter } from 'expo-router';
 import { InvoiceGeneratorModal } from '../../components/InvoiceGeneratorModal';
@@ -631,7 +632,7 @@ export default function DashboardScreen() {
           behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
           style={[styles.modalOverlay, { backgroundColor: colors.modalOverlay }]}
         >
-          <View style={[styles.modalContent, { backgroundColor: colors.surface }]}>
+          <SheetContent>
             <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
               <Text style={[styles.modalTitle, { color: colors.text }]}>
                 {editingPaymentId ? '✏️ Edit Quick Payment' : '💳 Record Quick Payment'}
@@ -748,7 +749,7 @@ export default function DashboardScreen() {
                 </TouchableOpacity>
               </View>
             </ScrollView>
-          </View>
+          </SheetContent>
         </KeyboardAvoidingView>
       </Modal>
 
@@ -943,12 +944,6 @@ const styles = StyleSheet.create({
   modalOverlay: {
     flex: 1,
     justifyContent: 'flex-end',
-  },
-  modalContent: {
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
-    padding: 20,
-    paddingBottom: 30,
   },
   modalTitle: {
     fontSize: 18,

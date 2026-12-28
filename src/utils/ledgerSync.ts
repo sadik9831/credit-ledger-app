@@ -7,9 +7,9 @@
  *     Numbers written with an older prefix (TXN-/VTX-) are renamed, keeping the same digits.
  *  2. Payment split — each payment records exactly which credits/bills it settled and how much
  *     (`appliedToCredits`), recalculated from scratch so edits/deletes never leave stale splits.
- *       - "Mark as Paid" / "Record Payment Made" payments (`targetCreditId`) settle their chosen
- *         credit/bill first.
- *       - Everything else is applied oldest-first (FIFO); any excess is an advance.
+ *       - Targeted payments settle their chosen purchase first.
+ *       - Held purchases retain previous payments and skip new ones.
+ *       - Automatic payments use the oldest eligible purchase first. Excess is an advance.
  *  3. Descriptions — auto-generated payment descriptions are rewritten from the split so they
  *     always reference transaction numbers and amounts. Descriptions the user typed are kept.
  *
@@ -77,10 +77,31 @@ export interface LedgerTransaction {
   createdAt?: any;
   invoiceNo?: string;
   txnNo?: string;
-  targetCreditId?: string;
+  targetCreditId?: string | null;
+  paymentHold?: PaymentHold;
   autoDescription?: boolean;
   appliedToCredits?: any[];
   advanceAmount?: number;
+}
+
+export interface PaymentHold {
+  /** Amount already received from each payment when this purchase was paused. */
+  paidBy: Record<string, number>;
+  /** Creation-time cutoff so release doesn't move later bills' payments backwards. */
+  releasedAt?: number;
+}
+
+export function isOnHold(credit: { paymentHold?: PaymentHold }) {
+  return !!credit.paymentHold && credit.paymentHold.releasedAt === undefined;
+}
+
+export function startPaymentHold(creditId: string, payments: LedgerResult['payments']): PaymentHold {
+  const paidBy: Record<string, number> = {};
+  for (const [id, payment] of Object.entries(payments)) {
+    const allocation = payment.appliedToCredits.find(a => a.creditId === creditId);
+    if (allocation) paidBy[id] = allocation.amountPaid;
+  }
+  return { paidBy };
 }
 
 export interface CreditAllocation {
@@ -105,6 +126,26 @@ export interface LedgerResult {
   payments: Record<string, PaymentResult>;
   /** Amount still owed on every credit/bill, by credit id */
   remaining: Record<string, number>;
+  dueNow: number;
+  heldBalance: number;
+  unusedAdvance: number;
+}
+
+/** When editing, make the amount of this payment available again, but
+ * leave every other payment in the ledger. */
+export function paymentChoices(
+  transactions: LedgerTransaction[], ledger: LedgerResult, editingId: string | null
+) {
+  const editing = editingId ? ledger.payments[editingId] : undefined;
+  const previouslyPaid = new Map(editing?.appliedToCredits.map(a => [a.creditId, a.amountPaid]));
+  return transactions.flatMap(c => {
+    if (c.type !== 'credit' || c.id === editingId) return [];
+    const prior = previouslyPaid.get(c.id) ?? 0;
+    const held = isOnHold(c);
+    if (held && editing?.targetCreditId !== c.id) return [];
+    const available = round2(held ? prior : ledger.remaining[c.id] + prior);
+    return available > 0 ? [{ credit: c, available, held }] : [];
+  });
 }
 
 /** Chronological ledger order: transaction date, then creation time, then id. */
@@ -152,6 +193,8 @@ const detectTarget = (
   credits: LedgerTransaction[]
 ): { id?: string; fromLegacyDescription: boolean } => {
   if (p.targetCreditId) return { id: p.targetCreditId, fromLegacyDescription: false };
+  // An explicit switch to automatic allocation must override legacy descriptions.
+  if (p.targetCreditId === null) return { fromLegacyDescription: false };
 
   const desc = (p.description || '').trim();
   const allocs = Array.isArray(p.appliedToCredits) ? p.appliedToCredits : [];
@@ -237,23 +280,43 @@ export function computeLedger(
     targets[p.id] = detectTarget(p, credits);
   });
 
-  const apply = (pId: string, cId: string) => {
-    const amt = round2(Math.min(left[pId], remaining[cId] || 0));
+  const apply = (pId: string, cId: string, limit = Infinity) => {
+    const amt = round2(Math.min(left[pId], remaining[cId] || 0, limit));
     if (amt <= 0) return;
     paid[pId][cId] = round2((paid[pId][cId] || 0) + amt);
     remaining[cId] = round2(remaining[cId] - amt);
     left[pId] = round2(left[pId] - amt);
   };
 
-  // Pass 1: targeted payments settle their chosen credit/bill first
+  const held = credits.filter(isOnHold);
+  const heldIds = new Set(held.map(c => c.id));
+  const open = credits.filter(c => !isOnHold(c));
+  const released = open.filter(c => c.paymentHold);
+  // Existing allocations on a held purchase stay in place. A new payment
+  // cannot settle it, even if it comes from an older client or a quick entry.
   payments.forEach(p => {
     const target = targets[p.id].id;
-    if (target && remaining[target] !== undefined) apply(p.id, target);
+    if (target && remaining[target] !== undefined && !heldIds.has(target)) apply(p.id, target);
+    for (const c of held) {
+      if (left[p.id] <= 0) break;
+      apply(p.id, c.id, c.paymentHold?.paidBy[p.id] ?? 0);
+    }
   });
 
-  // Pass 2: everything left, oldest credit/bill first
+  // Existing automatic payments keep skipping a released purchase except
+  // for their original share. Any unused advance can then settle it.
   payments.forEach(p => {
-    for (const c of credits) {
+    const entered = released.length ? getTransactionTimestamp(p.createdAt ?? p.date) : 0;
+    for (const c of open) {
+      if (left[p.id] <= 0) break;
+      const hold = c.paymentHold;
+      if (hold?.releasedAt && entered <= hold.releasedAt) {
+        apply(p.id, c.id, (hold.paidBy[p.id] ?? 0) - (paid[p.id][c.id] ?? 0));
+      } else {
+        apply(p.id, c.id);
+      }
+    }
+    for (const c of released) {
       if (left[p.id] <= 0) break;
       apply(p.id, c.id);
     }
@@ -297,7 +360,13 @@ export function computeLedger(
     };
   });
 
-  return { payments: results, remaining };
+  return {
+    payments: results,
+    remaining,
+    dueNow: round2(open.reduce((sum, c) => sum + remaining[c.id], 0)),
+    heldBalance: round2(held.reduce((sum, c) => sum + remaining[c.id], 0)),
+    unusedAdvance: round2(payments.reduce((sum, p) => sum + results[p.id].advanceAmount, 0)),
+  };
 }
 
 /** Customer-ledger shorthand used by the customers screen. */

@@ -1,5 +1,6 @@
 import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, Text, TouchableOpacity, View } from 'react-native';
 import { useTheme } from '../../context/ThemeContext';
+import { SheetContent } from '../SheetContent';
 import { HOSE_BRAND, HOSE_GROUP } from '../../utils/stock';
 import { NewGroupInput } from './NewGroupInput';
 import { stockStyles as s } from './stockStyles';
@@ -22,7 +23,7 @@ export function MoveGroupModal({ count, groups, onClose, onPick }: Props) {
         style={[s.modalOverlay, { backgroundColor: colors.modalOverlay }]}
       >
         <Pressable style={s.modalBackdrop} onPress={onClose} accessibilityLabel="Close" />
-        <View style={[s.modalContent, { backgroundColor: colors.surface }]}>
+        <SheetContent>
           <Text style={[s.modalTitle, { color: colors.text }]}>
             Move {count} item{count === 1 ? '' : 's'} to
           </Text>
@@ -56,7 +57,7 @@ export function MoveGroupModal({ count, groups, onClose, onPick }: Props) {
               <Text style={[s.buttonText, { color: colors.text }]}>Cancel</Text>
             </TouchableOpacity>
           </View>
-        </View>
+        </SheetContent>
       </KeyboardAvoidingView>
     </Modal>
   );

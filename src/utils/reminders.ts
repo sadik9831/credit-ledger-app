@@ -1,15 +1,8 @@
 import { Linking, Alert, Platform } from 'react-native';
 import { getTransactionTimestamp } from './dateFilters';
-import { getCreditRemainingBalances } from './partialPayments';
+import { computeLedger, isOnHold, type LedgerTransaction } from './ledgerSync';
 
-export interface ReminderTransactionItem {
-  id?: string;
-  type: string;
-  amount: number;
-  description: string;
-  date?: any;
-  appliedToCredits?: { creditId?: string; amountPaid?: number }[];
-}
+export type ReminderTransactionItem = LedgerTransaction;
 
 export interface ReminderParams {
   customerName: string;
@@ -86,19 +79,18 @@ export function buildReminderMessage(
   msg += `💰 ${bold(`Balance due: ${amountText(Math.abs(balance))}`)}\n`;
 
   if (transactions.length > 0) {
-    // What is still unpaid on each bill (payments are matched to bills, oldest bill first)
-    const remaining = getCreditRemainingBalances(transactions);
+    const { remaining } = computeLedger(transactions);
     const openBills = transactions
-      .filter((t) => t.type === 'credit' && t.id && (remaining[t.id] ?? 0) > 0.005)
+      .filter((t) => t.type === 'credit' && !isOnHold(t) && (remaining[t.id] ?? 0) > 0.005)
       .sort((a, b) => getTransactionTimestamp(a) - getTransactionTimestamp(b));
 
     if (openBills.length > 0) {
       msg += `\n🧾 ${bold('Pending bills')}\n`;
       openBills.slice(0, MAX_BILLS).forEach((t, index) => {
         const bill = Number(t.amount) || 0;
-        const left = remaining[t.id as string];
+        const left = remaining[t.id];
         const date = readableDate(t.date);
-        const desc = isDefaultDescription(t.description) ? '' : shortText(t.description);
+        const desc = isDefaultDescription(t.description) ? '' : shortText(t.description || '');
         const amounts =
           left < bill - 0.005
             ? `Bill ${amountText(bill)} · Paid ${amountText(bill - left)} · Due ${bold(amountText(left))}`

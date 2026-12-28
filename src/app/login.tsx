@@ -11,6 +11,7 @@ import {
   TouchableWithoutFeedback,
   Keyboard,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useState } from 'react';
 import { signInWithEmailAndPassword, createUserWithEmailAndPassword, sendPasswordResetEmail } from '../firebase/auth';
 import { auth } from '../firebaseConfig';
@@ -78,130 +79,132 @@ export default function LoginScreen() {
         behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
         style={[styles.container, { backgroundColor: colors.background }]}
       >
-        <ScrollView
-          contentContainerStyle={styles.scrollContent}
-          showsVerticalScrollIndicator={false}
-          keyboardShouldPersistTaps="handled"
-          keyboardDismissMode="on-drag"
-        >
-        {/* Header */}
-        <View style={styles.header}>
-          <Image source={require('../../assets/images/icon.png')} style={styles.logo} contentFit="cover" accessibilityLabel="Credit Ledger logo" />
-          <Text style={[styles.title, { color: colors.primary }]}>Credit Ledger</Text>
-          <Text style={[styles.subtitle, { color: colors.textSecondary }]}>
-            Digital Udhar Khata for your business
-          </Text>
-        </View>
-
-        {/* Form Container */}
-        <View style={[styles.formContainer, { backgroundColor: colors.card, borderColor: colors.border }]}>
-          <Text style={[styles.cardTitle, { color: colors.text }]}>
-            {isLogin ? 'Sign In to Your Ledger' : 'Create New Account'}
-          </Text>
-
-          {/* Email Input */}
-          <View style={styles.inputGroup}>
-            <Text style={[styles.label, { color: colors.textSecondary }]}>Email Address</Text>
-            <TextInput
-              style={[
-                styles.input,
-                { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
-              ]}
-              placeholder="e.g. merchant@example.com"
-              value={email}
-              onChangeText={setEmail}
-              editable={!loading}
-              keyboardType="email-address"
-              autoCapitalize="none"
-              placeholderTextColor="#999"
-            />
-          </View>
-
-          {/* Password Input */}
-          <View style={styles.inputGroup}>
-            <Text style={[styles.label, { color: colors.textSecondary }]}>Password</Text>
-            <View
-              style={[
-                styles.passwordWrapper,
-                { backgroundColor: colors.inputBg, borderColor: colors.border },
-              ]}
-            >
-              <TextInput
-                style={[styles.passwordInput, { color: colors.text }]}
-                placeholder="Enter your password"
-                secureTextEntry={!showPassword}
-                value={password}
-                onChangeText={setPassword}
-                editable={!loading}
-                placeholderTextColor="#999"
-              />
-              <TouchableOpacity
-                style={styles.eyeBtn}
-                onPress={() => setShowPassword((prev) => !prev)}
-                accessibilityLabel={showPassword ? 'Hide password' : 'Show password'}
-                hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
-              >
-                <Text style={{ fontSize: 18 }}>{showPassword ? '🙈' : '👁️'}</Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-
-          {/* Forgot Password Link */}
-          {isLogin && (
-            <TouchableOpacity
-              style={styles.forgotContainer}
-              onPress={handleForgotPassword}
-              disabled={loading}
-            >
-              <Text style={[styles.forgotText, { color: colors.primary }]}>
-                Forgot Password?
-              </Text>
-            </TouchableOpacity>
-          )}
-
-          {/* Auth Button */}
-          <TouchableOpacity
-            style={[
-              styles.button,
-              { backgroundColor: colors.primary },
-              loading && styles.buttonDisabled,
-            ]}
-            onPress={handleAuth}
-            disabled={loading}
+        <SafeAreaView style={styles.container}>
+          <ScrollView
+            contentContainerStyle={styles.scrollContent}
+            showsVerticalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="on-drag"
           >
-            <Text style={styles.buttonText}>
-              {loading ? 'Please wait...' : isLogin ? 'Sign In' : 'Create Account'}
-            </Text>
-          </TouchableOpacity>
-
-          {/* Toggle Auth Mode */}
-          <View style={styles.toggleContainer}>
-            <Text style={[styles.toggleText, { color: colors.textSecondary }]}>
-              {isLogin ? "Don't have an account? " : 'Already registered? '}
-            </Text>
-            <TouchableOpacity
-              onPress={() => {
-                setIsLogin(!isLogin);
-                setEmail('');
-                setPassword('');
-              }}
-              disabled={loading}
-            >
-              <Text style={[styles.toggleLink, { color: colors.primary }]}>
-                {isLogin ? 'Sign Up' : 'Sign In'}
+            {/* Header */}
+            <View style={styles.header}>
+              <Image source={require('../../assets/images/icon.png')} style={styles.logo} contentFit="cover" accessibilityLabel="Credit Ledger logo" />
+              <Text style={[styles.title, { color: colors.primary }]}>Credit Ledger</Text>
+              <Text style={[styles.subtitle, { color: colors.textSecondary }]}>
+                Digital Udhar Khata for your business
               </Text>
-            </TouchableOpacity>
-          </View>
-        </View>
+            </View>
 
-        {/* Footer */}
-        <View style={styles.footer}>
-          <Text style={[styles.footerText, { color: colors.textSecondary }]}>
-            🔒 256-bit Encrypted Cloud Sync &bull; Multi-Device Access
-          </Text>
-        </View>
-      </ScrollView>
-    </KeyboardAvoidingView>
+            {/* Form Container */}
+            <View style={[styles.formContainer, { backgroundColor: colors.card, borderColor: colors.border }]}>
+              <Text style={[styles.cardTitle, { color: colors.text }]}>
+                {isLogin ? 'Sign In to Your Ledger' : 'Create New Account'}
+              </Text>
+
+              {/* Email Input */}
+              <View style={styles.inputGroup}>
+                <Text style={[styles.label, { color: colors.textSecondary }]}>Email Address</Text>
+                <TextInput
+                  style={[
+                    styles.input,
+                    { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
+                  ]}
+                  placeholder="e.g. merchant@example.com"
+                  value={email}
+                  onChangeText={setEmail}
+                  editable={!loading}
+                  keyboardType="email-address"
+                  autoCapitalize="none"
+                  placeholderTextColor="#999"
+                />
+              </View>
+
+              {/* Password Input */}
+              <View style={styles.inputGroup}>
+                <Text style={[styles.label, { color: colors.textSecondary }]}>Password</Text>
+                <View
+                  style={[
+                    styles.passwordWrapper,
+                    { backgroundColor: colors.inputBg, borderColor: colors.border },
+                  ]}
+                >
+                  <TextInput
+                    style={[styles.passwordInput, { color: colors.text }]}
+                    placeholder="Enter your password"
+                    secureTextEntry={!showPassword}
+                    value={password}
+                    onChangeText={setPassword}
+                    editable={!loading}
+                    placeholderTextColor="#999"
+                  />
+                  <TouchableOpacity
+                    style={styles.eyeBtn}
+                    onPress={() => setShowPassword((prev) => !prev)}
+                    accessibilityLabel={showPassword ? 'Hide password' : 'Show password'}
+                    hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+                  >
+                    <Text style={{ fontSize: 18 }}>{showPassword ? '🙈' : '👁️'}</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+
+              {/* Forgot Password Link */}
+              {isLogin && (
+                <TouchableOpacity
+                  style={styles.forgotContainer}
+                  onPress={handleForgotPassword}
+                  disabled={loading}
+                >
+                  <Text style={[styles.forgotText, { color: colors.primary }]}>
+                    Forgot Password?
+                  </Text>
+                </TouchableOpacity>
+              )}
+
+              {/* Auth Button */}
+              <TouchableOpacity
+                style={[
+                  styles.button,
+                  { backgroundColor: colors.primary },
+                  loading && styles.buttonDisabled,
+                ]}
+                onPress={handleAuth}
+                disabled={loading}
+              >
+                <Text style={styles.buttonText}>
+                  {loading ? 'Please wait...' : isLogin ? 'Sign In' : 'Create Account'}
+                </Text>
+              </TouchableOpacity>
+
+              {/* Toggle Auth Mode */}
+              <View style={styles.toggleContainer}>
+                <Text style={[styles.toggleText, { color: colors.textSecondary }]}>
+                  {isLogin ? "Don't have an account? " : 'Already registered? '}
+                </Text>
+                <TouchableOpacity
+                  onPress={() => {
+                    setIsLogin(!isLogin);
+                    setEmail('');
+                    setPassword('');
+                  }}
+                  disabled={loading}
+                >
+                  <Text style={[styles.toggleLink, { color: colors.primary }]}>
+                    {isLogin ? 'Sign Up' : 'Sign In'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+
+            {/* Footer */}
+            <View style={styles.footer}>
+              <Text style={[styles.footerText, { color: colors.textSecondary }]}>
+                🔒 256-bit Encrypted Cloud Sync &bull; Multi-Device Access
+              </Text>
+            </View>
+          </ScrollView>
+        </SafeAreaView>
+      </KeyboardAvoidingView>
     </TouchableWithoutFeedback>
   );
 }
@@ -215,7 +218,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingHorizontal: 20,
     paddingTop: 24,
-    paddingBottom: 60,
+    paddingBottom: 24,
   },
   header: {
     alignItems: 'center',

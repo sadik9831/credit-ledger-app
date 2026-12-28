@@ -1,15 +1,10 @@
 import { useState } from 'react';
 import { Text, TouchableOpacity, View } from 'react-native';
 import { useTheme } from '../../context/ThemeContext';
-import { betterBillReading, billAddsUp, groupPdfLines, parseBillText, type ParsedBill } from '../../utils/billPdf';
+import type { ParsedBill } from '../../utils/billPdf';
 import { billPhotoAttachment, pickBillPdfToRead, pickBillPhotoToRead, type BillAttachment } from '../../utils/billAttachment';
 import { showMessage } from '../../utils/dialogs';
-import type { PdfTextResult } from '../../utils/pdfTextSource';
-import { ImageTextReader } from './ImageTextReader';
-import { PdfTextReader } from './PdfTextReader';
-
-/** A photo keeps its first reading while it is read once more in another way */
-type Reading = { kind: 'pdf'; base64: string } | { kind: 'photo'; dataUrl: string; smallCopy: boolean; first?: ParsedBill };
+import { BillReader, type Reading } from './BillReader';
 
 interface Props {
   /** The bill as read (checked on the next screen) */
@@ -22,24 +17,26 @@ interface Props {
   hint?: string;
 }
 
-const NEEDS_INTERNET = ['NO_PDFJS', 'NO_TESSERACT', 'TIMEOUT'];
-
-/**
- * "Read a bill": 📄 PDF · 📷 Camera · 🖼 Gallery. A PDF from billing software is read from its
- * text; a photo with the free Tesseract text reader (downloaded the first time). Both give the
- * same bill, checked on the bill screen.
- */
+/** PDFs and photos share the same review screen in Stock and Vendors. */
 export function BillReadButtons({ onRead, onAttachment, needItems, hint }: Props) {
   const { colors } = useTheme();
   const [reading, setReading] = useState<Reading | null>(null);
 
-  const done = (bill: ParsedBill | null | undefined, from: 'pdf' | 'photo', error?: string) => {
+  const done = (bill?: ParsedBill, error?: string) => {
+    if (!reading) return;
+    const from = reading.kind;
     setReading(null);
+    if (!bill?.hasText && error === 'TIMEOUT') {
+      showMessage('Reading took too long', from === 'photo'
+        ? 'Crop the photo to the bill and try again, or use a PDF with selectable text.'
+        : 'Try a smaller PDF or a photo of the bill.');
+      return;
+    }
     if (!bill) {
       showMessage(
         'Bill not read',
-        error && NEEDS_INTERNET.includes(error)
-          ? 'Reading a bill needs the internet (the first time it also downloads the reader). Check the connection and try again.'
+        error === 'READER_FAILED'
+          ? 'The bill reader could not start. Close and reopen the app, then try again.'
           : from === 'pdf'
             ? 'This PDF could not be opened. Type the bill details instead.'
             : 'This photo could not be read. Type the bill details instead.'
@@ -48,8 +45,10 @@ export function BillReadButtons({ onRead, onAttachment, needItems, hint }: Props
     }
     if (!bill.hasText) {
       showMessage(
-        'No text in this PDF',
-        'This PDF is a scan or a photo. Take a photo of the bill with 📷 Camera, or pick a photo of it from 🖼 Gallery.'
+        from === 'photo' ? 'No readable text' : 'No text in this PDF',
+        from === 'photo'
+          ? 'Take a clear photo in good light and crop it to the bill.'
+          : 'For a scanned PDF, use a screenshot from Gallery or take a photo of the bill.'
       );
       return;
     }
@@ -69,35 +68,14 @@ export function BillReadButtons({ onRead, onAttachment, needItems, hint }: Props
     const picked = await pickBillPdfToRead();
     if (!picked) return;
     if (picked.attachment) onAttachment?.(picked.attachment);
-    setReading({ kind: 'pdf', base64: picked.base64 });
+    setReading({ kind: 'pdf', data: picked.base64 });
   };
 
   const pickPhoto = async (source: 'camera' | 'gallery') => {
     const picked = await pickBillPhotoToRead(source);
     if (!picked) return;
     if (picked.attachment) onAttachment?.(picked.attachment);
-    setReading({ kind: 'photo', dataUrl: picked.dataUrl, smallCopy: !picked.attachment && !!onAttachment });
-  };
-
-  const onPdfText = ({ pages, error }: PdfTextResult) => {
-    if (error || !pages) done(null, 'pdf', error);
-    else done(parseBillText(groupPdfLines(pages)), 'pdf');
-  };
-
-  /** A photo is read once; when its items do not add up to the total, once more in another way. */
-  const onPhotoText = ({ pages, error }: PdfTextResult, psm: string): boolean => {
-    const first = reading?.kind === 'photo' ? reading.first : undefined;
-    if (error || !pages) {
-      done(first, 'photo', error);
-      return false;
-    }
-    const bill = parseBillText(groupPdfLines(pages));
-    if (psm === '6' && !billAddsUp(bill)) {
-      setReading((r) => (r?.kind === 'photo' ? { ...r, first: bill } : r));
-      return true;
-    }
-    done(first ? betterBillReading(first, bill) : bill, 'photo');
-    return false;
+    setReading({ kind: 'photo', data: picked.dataUrl, smallCopy: !picked.attachment && !!onAttachment });
   };
 
   const busy = !!reading;
@@ -130,28 +108,23 @@ export function BillReadButtons({ onRead, onAttachment, needItems, hint }: Props
         {button('📷 Camera', () => pickPhoto('camera'))}
         {button('🖼 Gallery', () => pickPhoto('gallery'))}
       </View>
-      <Text style={{ fontSize: 11.5, color: busy ? colors.primary : colors.textSecondary, marginTop: 5, fontWeight: busy ? '700' : '400' }}>
-        {reading?.kind === 'photo'
-          ? '⏳ Reading the photo… (up to a minute; the first time it also downloads the reader)'
-          : reading
-            ? '⏳ Reading the bill…'
-            : (hint ?? 'A PDF from billing software reads best. For a paper bill, take a straight, close photo in good light.')}
-      </Text>
-      {reading?.kind === 'pdf' ? <PdfTextReader base64={reading.base64} onDone={onPdfText} /> : null}
-      {reading?.kind === 'photo' ? (
-        <ImageTextReader
-          dataUrl={reading.dataUrl}
-          onReading={onPhotoText}
-          onSmallCopy={
-            reading.smallCopy
-              ? (small) => {
-                  const attachment = billPhotoAttachment(small);
-                  if (attachment) onAttachment?.(attachment);
-                }
-              : undefined
-          }
+      {reading ? (
+        <BillReader
+          key={reading.kind}
+          reading={reading}
+          onDone={done}
+          onScan={data => setReading({ kind: 'photo', data })}
+          onCancel={() => setReading(null)}
+          onSmallCopy={small => {
+            const attachment = billPhotoAttachment(small);
+            if (attachment) onAttachment?.(attachment);
+          }}
         />
-      ) : null}
+      ) : (
+        <Text style={{ fontSize: 11.5, color: colors.textSecondary, marginTop: 5 }}>
+          {hint ?? 'A PDF from billing software reads best. For a paper bill, take a straight, close photo in good light.'}
+        </Text>
+      )}
     </View>
   );
 }

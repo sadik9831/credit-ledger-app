@@ -11,6 +11,7 @@ import {
   View,
 } from 'react-native';
 import { useTheme } from '../../context/ThemeContext';
+import { SheetContent } from '../SheetContent';
 import { formatDateInputAsTyping, formatDateToDMY, parseDateInput } from '../../utils/dateFilters';
 import {
   MOVE_REASONS,
@@ -166,7 +167,7 @@ export function StockMoveModal({ visible, kind, item, onClose, onSubmit }: Props
         style={[s.modalOverlay, { backgroundColor: colors.modalOverlay }]}
       >
         <Pressable style={s.modalBackdrop} onPress={onClose} accessibilityLabel="Close" />
-        <View style={[s.modalContent, { backgroundColor: colors.surface }]}>
+        <SheetContent>
           <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
             <Text style={[s.modalTitle, { color: colors.text }]}>{TITLES[kind]}</Text>
             <Text style={[s.modalSubtitle, { color: colors.textSecondary }]}>
@@ -278,7 +279,7 @@ export function StockMoveModal({ visible, kind, item, onClose, onSubmit }: Props
               </TouchableOpacity>
             </View>
           </ScrollView>
-        </View>
+        </SheetContent>
       </KeyboardAvoidingView>
     </Modal>
   );

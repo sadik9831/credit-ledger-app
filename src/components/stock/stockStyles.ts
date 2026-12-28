@@ -5,13 +5,6 @@ export const stockStyles = StyleSheet.create({
   // Tapping outside a window (on the dimmed area) closes it
   modalBackdrop: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 },
   modalOverlay: { flex: 1, justifyContent: 'flex-end' },
-  modalContent: {
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
-    padding: 20,
-    paddingBottom: 30,
-    maxHeight: '92%',
-  },
   modalTitle: { fontSize: 18, fontWeight: 'bold', marginBottom: 4 },
   modalSubtitle: { fontSize: 12, marginBottom: 14 },
   label: { fontSize: 12, fontWeight: '600', marginBottom: 6 },

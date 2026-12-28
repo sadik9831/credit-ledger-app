@@ -3,6 +3,7 @@ import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, Text, Tou
 import { collection, onSnapshot, query, where } from '../../firebase/firestore';
 import { db } from '../../firebaseConfig';
 import { useTheme } from '../../context/ThemeContext';
+import { SheetContent } from '../SheetContent';
 import { getTransactionTimestamp } from '../../utils/dateFilters';
 import { useStockItems } from '../../hooks/useStockItems';
 import { formatRupees, lineFigures, parseNumber, round2, type EditableStockLine } from '../../utils/stock';
@@ -126,7 +127,7 @@ export function CounterSaleModal({ userId, onClose }: Props) {
         style={[s.modalOverlay, { backgroundColor: colors.modalOverlay }]}
       >
         <Pressable style={s.modalBackdrop} onPress={onClose} accessibilityLabel="Close" />
-        <View style={[s.modalContent, { backgroundColor: colors.surface, height: '92%' }]}>
+        <SheetContent style={{ height: '92%' }}>
           <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
             <Text style={[s.modalTitle, { color: colors.text }]}>🧾 Counter sale</Text>
             <TouchableOpacity onPress={onClose} accessibilityLabel="Close">
@@ -252,7 +253,7 @@ export function CounterSaleModal({ userId, onClose }: Props) {
               )}
             </View>
           </ScrollView>
-        </View>
+        </SheetContent>
       </KeyboardAvoidingView>
       {assemblyFor && (
         <HoseAssemblyModal

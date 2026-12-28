@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { useTheme } from '../../context/ThemeContext';
+import { SheetContent } from '../SheetContent';
 import { formatDate, formatDateInputAsTyping, formatDateToDMY, parseDateInput } from '../../utils/dateFilters';
 import { countPackOf, countUnitLabel, formatStock, matchesStockSearch, parseNumber, round3, type StockItem } from '../../utils/stock';
 import { checkedSummary, stockCheckPlaces } from '../../utils/stockReports';
@@ -279,7 +280,7 @@ export function StockCheckModal({ userId, items, preset, onClose, onSaved }: Pro
         style={[s.modalOverlay, { backgroundColor: colors.modalOverlay }]}
       >
         <Pressable style={s.modalBackdrop} onPress={close} accessibilityLabel="Close" />
-        <View style={[s.modalContent, { backgroundColor: colors.surface, height: '92%' }]}>
+        <SheetContent style={{ height: '92%' }}>
           <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
             <Text style={[s.modalTitle, { color: colors.text, flex: 1 }]} numberOfLines={1}>
               {place ? `🔢 ${place.title}` : '🔢 Stock check'}
@@ -294,7 +295,7 @@ export function StockCheckModal({ userId, items, preset, onClose, onSaved }: Pro
               : 'Pick what to count today: one rack, one group, or the items below zero.'}
           </Text>
           {body}
-        </View>
+        </SheetContent>
       </KeyboardAvoidingView>
     </Modal>
   );

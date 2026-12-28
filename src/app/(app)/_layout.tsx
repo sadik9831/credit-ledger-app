@@ -4,9 +4,9 @@ import {
   TouchableOpacity,
   StyleSheet,
   ScrollView,
-  SafeAreaView,
   Platform,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Drawer } from 'expo-router/drawer';
 import { useContext, useState, useEffect } from 'react';
 import { AuthContext } from '../../context/AuthContext';
@@ -60,7 +60,7 @@ function CustomDrawerContent(props: any) {
   ];
 
   return (
-    <SafeAreaView style={[styles.drawerContainer, { backgroundColor: colors.background }]}>
+    <SafeAreaView edges={['top', 'left', 'right']} style={[styles.drawerContainer, { backgroundColor: colors.background }]}>
       <ScrollView style={styles.drawerContent}>
         {/* Header */}
         <View style={[styles.drawerHeader, { borderBottomColor: colors.border }]}>
@@ -232,7 +232,7 @@ export default function AppLayout() {
   useBinCleanup(user?.uid);
 
   return (
-    <View style={{ flex: 1, position: 'relative' }}>
+    <SafeAreaView edges={['bottom']} style={{ flex: 1, backgroundColor: colors.background }}>
       <Drawer
         // Back goes to the screen seen before, one by one (not straight to the Dashboard)
         backBehavior="history"
@@ -316,7 +316,7 @@ export default function AppLayout() {
 
       {/* Dynamic line that pops up menu when cursor moves to the left edge of screen */}
       <LeftEdgeDrawerTrigger primaryColor={colors.primary} />
-    </View>
+    </SafeAreaView>
   );
 }
 

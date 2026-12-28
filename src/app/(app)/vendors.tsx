@@ -30,6 +30,7 @@ import {
 } from '../../firebase/firestore';
 import { AuthContext } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
+import { SheetContent } from '../../components/SheetContent';
 import { useBusiness } from '../../context/BusinessContext';
 import { exportVendorStatementPDF } from '../../utils/pdfExport';
 import {
@@ -73,6 +74,7 @@ import {
   parseNumber,
   purchaseBillFigures,
   round2,
+  unitShort,
   type EditableStockLine,
   type StockItem,
 } from '../../utils/stock';
@@ -106,6 +108,8 @@ interface Vendor {
 
 interface TransactionLineItem {
   name: string;
+  billName?: string;
+  hsn?: string;
   quantity: number | string;
   price: number | string;
   total?: number;
@@ -304,6 +308,8 @@ export default function VendorsScreen() {
         : { qty: line.qty, rate: line.rate, unitChoice: '' };
       return {
         key: `pdf${Date.now()}-${index}`,
+        billName: line.billName,
+        hsn: line.hsn,
         itemId: item?.id ?? '',
         qty: String(asCounted.qty),
         rate: String(round2(asCounted.rate)),
@@ -554,6 +560,8 @@ export default function VendorsScreen() {
           return {
             itemId: f.line.itemId,
             name: item?.name ?? '',
+            ...(f.line.billName ? { billName: f.line.billName } : {}),
+            ...(f.line.hsn ? { hsn: f.line.hsn } : {}),
             quantity: f.qty,
             unit: item?.unit ?? 'pcs',
             price: Math.round(f.rate * 100) / 100,
@@ -802,6 +810,8 @@ export default function VendorsScreen() {
                 key: `e${index}-${line.itemId}`,
                 itemId: line.itemId as string,
                 qty: String(line.typedQty),
+                billName: line.billName,
+                hsn: line.hsn,
                 rate: String(line.typedRate ?? ''),
                 unitChoice: line.typedUnit || '',
               }
@@ -1162,7 +1172,7 @@ export default function VendorsScreen() {
               onPress={() => setViewingTransaction(null)}
               accessibilityLabel="Close transaction details"
             />
-            <View style={[styles.modalContent, styles.detailsModalContent, { backgroundColor: colors.surface }]}>
+            <SheetContent style={{ maxHeight: '90%' }}>
               {viewingTransaction && (
                 <>
                   <View style={styles.detailModalHeader}>
@@ -1423,12 +1433,13 @@ export default function VendorsScreen() {
                               ]}
                             >
                               <View style={{ flex: 2, paddingRight: 6 }}>
-                                <Text style={[styles.itemNameText, { color: colors.text }]} numberOfLines={2}>
-                                  {it.name || `Item #${idx + 1}`}
+                                <Text style={[styles.itemNameText, { color: colors.text }]}>
+                                  {it.billName || it.name || `Item #${idx + 1}`}
                                 </Text>
+                                {it.hsn ? <Text style={{ fontSize: 11, color: colors.textSecondary }}>HSN {it.hsn}</Text> : null}
                               </View>
                               <Text style={[styles.itemQtyPriceText, { flex: 1.2, textAlign: 'center', color: colors.textSecondary }]}>
-                                {qty} × ₹{price.toLocaleString('en-IN')}
+                                {qty}{it.unit ? ' ' + unitShort(it.unit) : ''} × ₹{price.toLocaleString('en-IN')}
                               </Text>
                               <Text style={[styles.itemTotalText, { flex: 1.2, textAlign: 'right', color: colors.text }]}>
                                 ₹ {lineTotal.toLocaleString('en-IN')}
@@ -1549,7 +1560,7 @@ export default function VendorsScreen() {
                   </View>
                 </>
               )}
-            </View>
+            </SheetContent>
           </View>
         </Modal>
 
@@ -1559,7 +1570,7 @@ export default function VendorsScreen() {
             behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
             style={[styles.modalOverlay, { backgroundColor: colors.modalOverlay }]}
           >
-            <View style={[styles.modalContent, { backgroundColor: colors.surface }]}>
+            <SheetContent>
               <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
                 <Text style={[styles.modalTitle, { color: colors.text }]}>Edit Vendor Details</Text>
                 <Text style={[styles.modalSubtitle, { color: colors.textSecondary }]}>
@@ -1610,7 +1621,7 @@ export default function VendorsScreen() {
                   </TouchableOpacity>
                 </View>
               </ScrollView>
-            </View>
+            </SheetContent>
           </KeyboardAvoidingView>
         </Modal>
 
@@ -1621,7 +1632,7 @@ export default function VendorsScreen() {
             style={[styles.modalOverlay, { backgroundColor: colors.modalOverlay }]}
           >
             <Pressable style={styles.modalBackdrop} onPress={closeTransactionModal} accessibilityLabel="Close" />
-            <View style={[styles.modalContent, { backgroundColor: colors.surface, maxHeight: '90%' }]}>
+            <SheetContent style={{ maxHeight: '90%' }}>
               <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
                 <Text style={[styles.modalTitle, { color: colors.text }]}>
                   {editingTransactionId ? 'Edit Vendor Transaction' : 'Add Vendor Transaction'}
@@ -1850,26 +1861,26 @@ export default function VendorsScreen() {
                   colors={colors}
                   isDark={isDark}
                 />
-
-                <View style={styles.buttonGroup}>
-                  <TouchableOpacity
-                    style={[styles.cancelButton, { backgroundColor: colors.surfaceSecondary }]}
-                    onPress={closeTransactionModal}
-                  >
-                    <Text style={[styles.cancelButtonText, { color: colors.text }]}>Cancel</Text>
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    style={[styles.submitButton, { backgroundColor: colors.accent }]}
-                    onPress={addTransaction}
-                  >
-                    <Text style={styles.submitButtonText}>
-                      {editingTransactionId ? 'Update' : 'Save'}
-                    </Text>
-                  </TouchableOpacity>
-                </View>
               </ScrollView>
-            </View>
+
+              <View style={styles.buttonGroup}>
+                <TouchableOpacity
+                  style={[styles.cancelButton, { backgroundColor: colors.surfaceSecondary }]}
+                  onPress={closeTransactionModal}
+                >
+                  <Text style={[styles.cancelButtonText, { color: colors.text }]}>Cancel</Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={[styles.submitButton, { backgroundColor: colors.accent }]}
+                  onPress={addTransaction}
+                >
+                  <Text style={styles.submitButtonText}>
+                    {editingTransactionId ? 'Update' : 'Save'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            </SheetContent>
           </KeyboardAvoidingView>
         </Modal>
       </View>
@@ -2016,7 +2027,7 @@ export default function VendorsScreen() {
           behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
           style={[styles.modalOverlay, { backgroundColor: colors.modalOverlay }]}
         >
-          <View style={[styles.modalContent, { backgroundColor: colors.surface }]}>
+          <SheetContent>
             <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
               <Text style={[styles.modalTitle, { color: colors.text }]}>Add New Vendor</Text>
 
@@ -2062,7 +2073,7 @@ export default function VendorsScreen() {
                 </TouchableOpacity>
               </View>
             </ScrollView>
-          </View>
+          </SheetContent>
         </KeyboardAvoidingView>
       </Modal>
 
@@ -2072,7 +2083,7 @@ export default function VendorsScreen() {
           behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
           style={[styles.modalOverlay, { backgroundColor: colors.modalOverlay }]}
         >
-          <View style={[styles.modalContent, { backgroundColor: colors.surface }]}>
+          <SheetContent>
             <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
               <Text style={[styles.modalTitle, { color: colors.text }]}>Edit Vendor Details</Text>
               <Text style={[styles.modalSubtitle, { color: colors.textSecondary }]}>
@@ -2123,7 +2134,7 @@ export default function VendorsScreen() {
                 </TouchableOpacity>
               </View>
             </ScrollView>
-          </View>
+          </SheetContent>
         </KeyboardAvoidingView>
       </Modal>
     </View>
@@ -2386,12 +2397,6 @@ const styles = StyleSheet.create({
     flex: 1,
     justifyContent: 'flex-end',
   },
-  modalContent: {
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
-    padding: 20,
-    paddingBottom: 30,
-  },
   modalTitle: {
     fontSize: 18,
     fontWeight: 'bold',
@@ -2535,10 +2540,6 @@ const styles = StyleSheet.create({
     color: '#fff',
     fontWeight: '600',
     fontSize: 14,
-  },
-  detailsModalContent: {
-    maxHeight: '90%',
-    paddingBottom: 20,
   },
   detailsScrollBody: {
     maxHeight: 460,

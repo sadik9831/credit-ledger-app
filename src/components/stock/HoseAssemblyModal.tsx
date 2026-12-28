@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { useTheme } from '../../context/ThemeContext';
+import { SheetContent } from '../SheetContent';
 import {
   formatQty,
   formatRupees,
@@ -251,7 +252,7 @@ export function HoseAssemblyModal({ items, includeGst, initial, onClose, onDone 
         style={[s.modalOverlay, { backgroundColor: colors.modalOverlay }]}
       >
         <Pressable style={s.modalBackdrop} onPress={onClose} accessibilityLabel="Close" />
-        <View style={[s.modalContent, { backgroundColor: colors.surface }]}>
+        <SheetContent>
           <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
             <Text style={[s.modalTitle, { color: colors.text }]}>🔧 Hose assembly</Text>
             <Text style={[s.modalSubtitle, { color: colors.textSecondary }]}>
@@ -458,7 +459,7 @@ export function HoseAssemblyModal({ items, includeGst, initial, onClose, onDone 
               </TouchableOpacity>
             </View>
           </ScrollView>
-        </View>
+        </SheetContent>
       </KeyboardAvoidingView>
     </Modal>
   );
