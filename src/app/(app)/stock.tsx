@@ -66,6 +66,8 @@ import { confirmAction, showMessage } from '../../utils/dialogs';
 import { BIN_DAYS } from '../../utils/recycleBin';
 import { useBackHandler } from '../../hooks/useBackHandler';
 import { useStockGroups } from '../../hooks/useStockGroups';
+import { MicButton, micInBox } from '../../components/voice/MicButton';
+import { stockSearchWords, stockVoiceScore } from '../../utils/voiceText';
 import { useBusiness } from '../../context/BusinessContext';
 
 // Chip keys that no group name can be
@@ -86,6 +88,8 @@ export default function StockScreen() {
   const [items, setItems] = useState<StockItem[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [search, setSearch] = useState('');
+  // The search was spoken: items that fit most of the words, best first
+  const [voiceSearch, setVoiceSearch] = useState(false);
   // The first time the screen opens it starts with the requested filter; later requests are handled below
   const [groupFilter, setGroupFilter] = useState(requestedFilter);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -117,6 +121,7 @@ export default function StockScreen() {
     setHandledRequest(listRequest);
     setSelectedId(null);
     setSearch('');
+    setVoiceSearch(false);
     setGroupFilter(requestedFilter);
     setSelectMode(false);
     setChecked([]);
@@ -151,16 +156,28 @@ export default function StockScreen() {
       .map((g) => ({ group: g, count: counts.get(groupKey(g)) ?? 0 }));
   }, [items, groups, savedGroups]);
 
-  const visible = useMemo(
-    () =>
-      items.filter(
-        (i) =>
-          matchesStockSearch(i, search) &&
-          (groupFilter === ALL ||
-            (groupFilter === ATTENTION ? needsAttention(i) : sameGroup(i.group, groupFilter)))
-      ),
-    [items, search, groupFilter]
-  );
+  const visible = useMemo(() => {
+    const inFilter = (i: StockItem) =>
+      groupFilter === ALL || (groupFilter === ATTENTION ? needsAttention(i) : sameGroup(i.group, groupFilter));
+    if (voiceSearch && search.trim()) {
+      // Spoken: sizes must match ("half inch" = 1/2"), other words may sound alike; best first
+      const words = stockSearchWords(search);
+      return items
+        .filter(inFilter)
+        .map((item, index) => ({
+          item,
+          index,
+          score: stockVoiceScore(
+            words,
+            [item.name, item.partNo, item.size, item.brand, item.group, item.rack].filter(Boolean).join(' | ')
+          ),
+        }))
+        .filter((r) => r.score >= 0.5)
+        .sort((a, b) => b.score - a.score || a.index - b.index)
+        .map((r) => r.item);
+    }
+    return items.filter((i) => matchesStockSearch(i, search) && inFilter(i));
+  }, [items, search, groupFilter, voiceSearch]);
 
   // One of the user's own groups is shown: it can be renamed or deleted
   const ownGroup = groupFilter !== ALL && groupFilter !== ATTENTION && isOwnGroup(groupFilter) ? groupFilter : null;
@@ -764,13 +781,33 @@ export default function StockScreen() {
               </View>
             )}
 
-            <TextInput
-              style={[styles.search, { backgroundColor: colors.card, borderColor: colors.border, color: colors.text }]}
-              placeholder="🔍 Search name, part no., size or rack…"
-              placeholderTextColor="#999"
-              value={search}
-              onChangeText={setSearch}
-            />
+            <View>
+              <TextInput
+                style={[
+                  styles.search,
+                  { backgroundColor: colors.card, borderColor: colors.border, color: colors.text, paddingRight: 48 },
+                ]}
+                placeholder="🔍 Search name, part no., size or rack…"
+                placeholderTextColor="#999"
+                value={search}
+                onChangeText={(text) => {
+                  setSearch(text);
+                  setVoiceSearch(false);
+                }}
+              />
+              <MicButton
+                mode="search"
+                title="Say the item"
+                hint="e.g. half inch R2 hose, aadha inch elbow"
+                hints={items.map((i) => i.name)}
+                accessibilityLabel="Search stock by voice"
+                onText={(text) => {
+                  setSearch(stockSearchWords(text).join(' '));
+                  setVoiceSearch(true);
+                }}
+                style={[micInBox, { top: 3 }]}
+              />
+            </View>
 
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips}>
               {chip(ALL, `All ${items.length}`, groupFilter === ALL)}

@@ -2,7 +2,7 @@
   "expo": {
     "name": "Credit Ledger",
     "slug": "credit-ledger-app",
-    "version": "1.3.0",
+    "version": "1.4.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "creditledgerapp",
@@ -71,7 +71,28 @@
       "@react-native-firebase/auth",
       "expo-image",
       "expo-status-bar",
-      "expo-web-browser"
+      "expo-web-browser",
+      [
+        "expo-speech-recognition",
+        {
+          "microphonePermission": "Allow Credit Ledger to use the microphone so you can speak entries, names and descriptions.",
+          "speechRecognitionPermission": "Allow Credit Ledger to turn your speech into text.",
+          "androidSpeechServicePackages": [
+            "com.google.android.googlequicksearchbox",
+            "com.google.android.as",
+            "com.google.android.tts"
+          ]
+        }
+      ],
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "Allow Credit Ledger to use the microphone to record voice notes.",
+          "recordAudioAndroid": true,
+          "enableBackgroundRecording": false,
+          "enableBackgroundPlayback": false
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true,

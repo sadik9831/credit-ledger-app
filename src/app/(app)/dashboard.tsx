@@ -32,6 +32,8 @@ import { CUSTOMER_LEDGER } from '../../utils/ledgerSync';
 import { saveInBackground, previewPartyBalance } from '../../utils/offlineWrites';
 import { BIN_DAYS, moveQuickPaymentToBin } from '../../utils/recycleBin';
 import { ledgerAccountFor } from '../../utils/customerLinks';
+import { MicButton, appendSpoken, micInBox } from '../../components/voice/MicButton';
+import { SHOP_WORDS } from '../../utils/voiceText';
 import { STOCK_ITEMS, formatRupees, needsAttention, summarizeStock, type StockItem, type StockSummary } from '../../utils/stock';
 
 interface Stats {
@@ -692,18 +694,28 @@ export default function DashboardScreen() {
                 placeholderTextColor="#999"
               />
 
-              <TextInput
-                style={[
-                  styles.input,
-                  styles.textArea,
-                  { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
-                ]}
-                placeholder="Description (optional)"
-                value={paymentData.description}
-                onChangeText={(text) => setPaymentData({ ...paymentData, description: text })}
-                multiline
-                placeholderTextColor="#999"
-              />
+              <View>
+                <TextInput
+                  style={[
+                    styles.input,
+                    styles.textArea,
+                    { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text, paddingRight: 48 },
+                  ]}
+                  placeholder="Description (optional)"
+                  value={paymentData.description}
+                  onChangeText={(text) => setPaymentData({ ...paymentData, description: text })}
+                  multiline
+                  placeholderTextColor="#999"
+                />
+                <MicButton
+                  title="Speak the description"
+                  hint="e.g. paid by PhonePe"
+                  hints={SHOP_WORDS}
+                  accessibilityLabel="Speak the description"
+                  onText={(text) => setPaymentData((data) => ({ ...data, description: appendSpoken(data.description, text) }))}
+                  style={micInBox}
+                />
+              </View>
 
               <View style={styles.buttonGroup}>
                 {editingPaymentItem && (

@@ -6,7 +6,8 @@ import * as Print from 'expo-print';
 import { showMessage } from './dialogs';
 
 export interface BillAttachment {
-  type: 'image' | 'pdf';
+  /** A photo, a PDF, or a recorded voice note */
+  type: 'image' | 'pdf' | 'audio';
   name: string;
   /**
    * Base64 data URL: data:image/jpeg;base64,... or data:application/pdf;base64,...
@@ -18,6 +19,22 @@ export interface BillAttachment {
   size?: number; // Size in bytes
   /** Id of the `attachments` document holding the file data */
   attachmentId?: string;
+  /** Voice notes: length in seconds */
+  durationSec?: number;
+}
+
+/** Default file name and type for each kind of file */
+export function attachmentDefaults(type: BillAttachment['type']): { type: BillAttachment['type']; name: string; mimeType: string } {
+  if (type === 'pdf') return { type: 'pdf', name: 'Bill_Document.pdf', mimeType: 'application/pdf' };
+  if (type === 'audio') return { type: 'audio', name: 'Voice_note.m4a', mimeType: 'audio/mp4' };
+  return { type: 'image', name: 'Bill_Photo.jpg', mimeType: 'image/jpeg' };
+}
+
+/** "0:42", "1:05" */
+export function formatDuration(seconds?: number): string {
+  if (!seconds || seconds < 0 || !isFinite(seconds)) return '0:00';
+  const whole = Math.round(seconds);
+  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`;
 }
 
 /**
@@ -36,12 +53,16 @@ export function sanitizeBillAttachment(bill: BillAttachment | null | undefined):
       ? Math.round(bill.size)
       : Math.round((cleanData.length * 3) / 4);
 
+  const kind = attachmentDefaults(bill.type);
   return {
-    type: bill.type === 'pdf' ? 'pdf' : 'image',
-    name: String(bill.name || (bill.type === 'pdf' ? 'Bill_Document.pdf' : 'Bill_Photo.jpg')).trim(),
+    type: kind.type,
+    name: String(bill.name || kind.name).trim(),
     data: cleanData,
-    mimeType: String(bill.mimeType || (bill.type === 'pdf' ? 'application/pdf' : 'image/jpeg')),
+    mimeType: String(bill.mimeType || kind.mimeType),
     size: rawSize,
+    ...(kind.type === 'audio' && typeof bill.durationSec === 'number' && bill.durationSec > 0
+      ? { durationSec: Math.round(bill.durationSec) }
+      : {}),
   };
 }
 
@@ -438,7 +459,7 @@ export async function openOrShareBillAttachment(attachment: BillAttachment) {
     if (await Sharing.isAvailableAsync()) {
       await Sharing.shareAsync(tempFileUri, {
         mimeType: attachment.mimeType,
-        dialogTitle: `Verify Bill: ${attachment.name}`,
+        dialogTitle: attachment.type === 'audio' ? `Voice note: ${attachment.name}` : `Verify Bill: ${attachment.name}`,
       });
     } else {
       Alert.alert('Notice', 'Sharing is not available on this device');

@@ -10,17 +10,21 @@
 import { useEffect, useState } from 'react';
 import { collection, deleteDoc, doc, getDoc, type WriteBatch } from '../firebase/firestore';
 import { db } from '../firebaseConfig';
-import { sanitizeBillAttachment, type BillAttachment } from './billAttachment';
+import { attachmentDefaults, sanitizeBillAttachment, type BillAttachment } from './billAttachment';
 
 export const ATTACHMENTS = 'attachments';
 
 /** Small, Firestore-safe reference stored on the transaction (no file data). */
 export function toAttachmentRef(bill: BillAttachment, attachmentId: string): BillAttachment {
+  const kind = attachmentDefaults(bill.type);
   return {
-    type: bill.type === 'pdf' ? 'pdf' : 'image',
-    name: bill.name || (bill.type === 'pdf' ? 'Bill_Document.pdf' : 'Bill_Photo.jpg'),
-    mimeType: bill.mimeType || (bill.type === 'pdf' ? 'application/pdf' : 'image/jpeg'),
+    type: kind.type,
+    name: bill.name || kind.name,
+    mimeType: bill.mimeType || kind.mimeType,
     ...(typeof bill.size === 'number' && bill.size > 0 ? { size: bill.size } : {}),
+    ...(kind.type === 'audio' && typeof bill.durationSec === 'number' && bill.durationSec > 0
+      ? { durationSec: bill.durationSec }
+      : {}),
     attachmentId,
   };
 }
@@ -82,10 +86,11 @@ export const transactionAttachmentIds = (t: WithBills): string[] =>
     .map((bill) => bill.attachmentId)
     .filter((id): id is string => !!id);
 
-/** Badge for an entry's files: "📷 Bill Photo", "📄 Bill PDF" or "📎 3 files" ('' when none) */
+/** Badge for an entry's files: "📷 Bill Photo", "📄 Bill PDF", "🎤 Voice note" or "📎 3 files" ('' when none) */
 export function attachmentsLabel(bills: BillAttachment[]): string {
   if (bills.length === 0) return '';
   if (bills.length > 1) return `📎 ${bills.length} files`;
+  if (bills[0].type === 'audio') return '🎤 Voice note';
   return bills[0].type === 'pdf' ? '📄 Bill PDF' : '📷 Bill Photo';
 }
 

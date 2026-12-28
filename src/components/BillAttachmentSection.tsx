@@ -13,6 +13,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ZoomableImage } from './ZoomableImage';
 import {
   BillAttachment,
+  formatDuration,
   formatFileSize,
   pickBillFromCamera,
   pickBillsFromLibrary,
@@ -21,6 +22,8 @@ import {
   previewBillPdf,
 } from '../utils/billAttachment';
 import { MAX_BILL_FILES, useResolvedAttachment } from '../utils/attachments';
+import { VoiceNoteRecorder } from './voice/VoiceNoteRecorder';
+import { SavedVoiceNotePlayer } from './voice/VoiceNotePlayer';
 
 interface BillAttachmentPickerProps {
   /** The entry's files, in order (a saved one carries only a reference until it is loaded) */
@@ -31,11 +34,13 @@ interface BillAttachmentPickerProps {
 }
 
 /**
- * "Bill / Receipt Proof" in the entry form: up to MAX_BILL_FILES photos / PDFs. Camera adds one
- * photo at a time; Gallery and PDF can pick several at once. Each file has its own ✕.
+ * "Bill / Receipt Proof" in the entry form: up to MAX_BILL_FILES photos / PDFs / voice notes.
+ * Camera adds one photo at a time; Gallery and PDF can pick several at once; Voice records a
+ * note. Each file has its own ✕.
  */
 export function BillAttachmentPicker({ attachments, onAttachmentsChange, colors }: BillAttachmentPickerProps) {
   const [loading, setLoading] = useState(false);
+  const [recording, setRecording] = useState(false);
   const room = MAX_BILL_FILES - attachments.length;
 
   const add = async (pick: () => Promise<BillAttachment[]>) => {
@@ -64,7 +69,7 @@ export function BillAttachmentPicker({ attachments, onAttachmentsChange, colors 
           <Text style={[styles.title, { color: colors.text }]}>📎 Bill / Receipt Proof</Text>
           <Text style={[styles.subtitle, { color: colors.textSecondary }]}>
             {attachments.length === 0
-              ? 'Optional • Snap a photo, or pick photos / PDFs (several at once)'
+              ? 'Optional • Snap a photo, pick photos / PDFs (several at once), or record a voice note'
               : `${attachments.length} ${attachments.length === 1 ? 'file' : 'files'} attached • ✕ removes one`}
           </Text>
         </View>
@@ -123,6 +128,17 @@ export function BillAttachmentPicker({ attachments, onAttachmentsChange, colors 
                 {room > 1 ? 'Pick files' : 'Document'}
               </Text>
             </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[styles.pickBtn, { backgroundColor: colors.surface, borderColor: colors.border }]}
+              onPress={() => setRecording(true)}
+              activeOpacity={0.7}
+              accessibilityLabel="Record a voice note"
+            >
+              <Text style={styles.pickBtnIcon}>🎤</Text>
+              <Text style={[styles.pickBtnText, { color: colors.text }]}>Voice</Text>
+              <Text style={[styles.pickBtnSub, { color: colors.textSecondary }]}>Record note</Text>
+            </TouchableOpacity>
           </View>
         </>
       ) : (
@@ -130,6 +146,16 @@ export function BillAttachmentPicker({ attachments, onAttachmentsChange, colors 
           {MAX_BILL_FILES} files is the most one entry can keep. Remove one to add another.
         </Text>
       )}
+
+      {recording ? (
+        <VoiceNoteRecorder
+          onClose={() => setRecording(false)}
+          onSave={(note) => {
+            setRecording(false);
+            onAttachmentsChange([...attachments, note].slice(0, MAX_BILL_FILES));
+          }}
+        />
+      ) : null}
     </View>
   );
 }
@@ -151,6 +177,41 @@ function AttachedFileRow({
 
   const ready = !!attachment.data;
   const isPdf = attachment.type === 'pdf';
+
+  if (attachment.type === 'audio') {
+    return (
+      <View style={[styles.attachedCard, styles.voiceCard, { borderColor: colors.border, backgroundColor: colors.surface }]}>
+        <View style={styles.voiceHeader}>
+          <Text style={styles.voiceIcon}>🎤</Text>
+          <View style={styles.voiceDetails}>
+            <Text style={[styles.fileName, { color: colors.text }]} numberOfLines={1}>
+              Voice note
+            </Text>
+            <Text style={[styles.fileSizeText, { color: failed ? '#DC2626' : colors.textSecondary }]}>
+              {failed
+                ? 'Could not load. Check the internet.'
+                : [formatDuration(attachment.durationSec), formatFileSize(attachment.size)].filter(Boolean).join(' • ')}
+            </Text>
+          </View>
+          <TouchableOpacity onPress={onRemove} style={styles.removeBtn} accessibilityLabel="Remove voice note">
+            <Text style={styles.removeBtnText}>✕</Text>
+          </TouchableOpacity>
+        </View>
+        {ready && attachment.data ? (
+          <SavedVoiceNotePlayer
+            data={attachment.data}
+            mimeType={attachment.mimeType}
+            noteKey={attachment.attachmentId ?? `${attachment.name}_${attachment.size ?? 0}`}
+            durationSec={attachment.durationSec}
+            colors={colors}
+          />
+        ) : loading ? (
+          <ActivityIndicator size="small" color={colors.primary} />
+        ) : null}
+      </View>
+    );
+  }
+
   const open = () => {
     if (!ready) return;
     if (isPdf) previewBillPdf(attachment);
@@ -276,7 +337,24 @@ export function BillAttachmentViewer({
         </Text>
       </View>
 
-      {attachment.type === 'image' ? (
+      {attachment.type === 'audio' ? (
+        <View style={styles.viewerPdfContent}>
+          <Text style={[styles.fileName, { color: colors.text }]}>🎤 Voice note</Text>
+          <SavedVoiceNotePlayer
+            data={attachment.data}
+            mimeType={attachment.mimeType}
+            noteKey={attachment.attachmentId ?? attachment.name}
+            durationSec={attachment.durationSec}
+            colors={colors}
+          />
+          <TouchableOpacity
+            style={[styles.viewerBtn, { backgroundColor: colors.surfaceSecondary, borderColor: colors.border, borderWidth: 1 }]}
+            onPress={() => openOrShareBillAttachment(attachment)}
+          >
+            <Text style={[styles.viewerBtnText, { color: colors.text }]}>📤 Share voice note</Text>
+          </TouchableOpacity>
+        </View>
+      ) : attachment.type === 'image' ? (
         <View style={styles.viewerImageContent}>
           <TouchableOpacity
             onPress={() => setFullscreenVisible(true)}
@@ -479,6 +557,22 @@ const styles = StyleSheet.create({
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
+  },
+  voiceCard: {
+    flexDirection: 'column',
+    alignItems: 'stretch',
+    gap: 10,
+  },
+  voiceHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  voiceIcon: {
+    fontSize: 24,
+  },
+  voiceDetails: {
+    flex: 1,
+    marginLeft: 10,
   },
   addMoreLabel: {
     fontSize: 11,

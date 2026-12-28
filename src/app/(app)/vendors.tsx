@@ -63,6 +63,8 @@ import {
   type PaymentResult,
 } from '../../utils/ledgerSync';
 import { BillAttachmentPicker, BillAttachmentsViewer } from '../../components/BillAttachmentSection';
+import { MicButton, appendSpoken, micInBox } from '../../components/voice/MicButton';
+import { rankByName, SHOP_WORDS, toLatin } from '../../utils/voiceText';
 import { useStockItems } from '../../hooks/useStockItems';
 import { useBackHandler } from '../../hooks/useBackHandler';
 import { StockLinesEditor } from '../../components/stock/StockLinesEditor';
@@ -158,6 +160,8 @@ export default function VendorsScreen() {
 
   const [vendors, setVendors] = useState<Vendor[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
+  // The search was spoken: show names that sound alike, best first
+  const [voiceSearch, setVoiceSearch] = useState(false);
   const [selectedVendor, setSelectedVendor] = useState<Vendor | null>(null);
 
   // Phone back: an open vendor goes back to the list (then back to the previous screen)
@@ -174,6 +178,7 @@ export default function VendorsScreen() {
     setHandledListRequest(listRequest);
     setSelectedVendor(null);
     setSearchQuery(''); // the full list, not the last search
+    setVoiceSearch(false);
   }
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [dateFilter, setDateFilter] = useState<DateRange>('all');
@@ -873,11 +878,15 @@ export default function VendorsScreen() {
     }
   };
 
-  const filteredVendors = vendors.filter(
-    (v) =>
-      v.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (v.phone && v.phone.includes(searchQuery))
-  );
+  // A spoken name finds names that sound alike, best first
+  const filteredVendors =
+    voiceSearch && searchQuery.trim()
+      ? rankByName(searchQuery, vendors, (v) => v.name)
+      : vendors.filter(
+          (v) =>
+            v.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+            (v.phone && v.phone.includes(searchQuery))
+        );
 
   const filteredTransactions = transactions.filter((t) =>
     isDateInRange(t.date, dateFilter)
@@ -1800,18 +1809,28 @@ export default function VendorsScreen() {
                   placeholderTextColor="#999"
                 />
 
-                <TextInput
-                  style={[
-                    styles.input,
-                    styles.textArea,
-                    { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
-                  ]}
-                  placeholder="Description (e.g. Raw Material Batch #4, Bill #982)"
-                  value={transactionData.description}
-                  onChangeText={(text) => setTransactionData({ ...transactionData, description: text })}
-                  multiline
-                  placeholderTextColor="#999"
-                />
+                <View>
+                  <TextInput
+                    style={[
+                      styles.input,
+                      styles.textArea,
+                      { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text, paddingRight: 48 },
+                    ]}
+                    placeholder="Description (e.g. Raw Material Batch #4, Bill #982)"
+                    value={transactionData.description}
+                    onChangeText={(text) => setTransactionData({ ...transactionData, description: text })}
+                    multiline
+                    placeholderTextColor="#999"
+                  />
+                  <MicButton
+                    title="Speak the description"
+                    hint="e.g. 10 hose rolls, bill 982"
+                    hints={SHOP_WORDS}
+                    accessibilityLabel="Speak the description"
+                    onText={(text) => setTransactionData((data) => ({ ...data, description: appendSpoken(data.description, text) }))}
+                    style={micInBox}
+                  />
+                </View>
 
                 <TextInput
                   style={[
@@ -1876,16 +1895,33 @@ export default function VendorsScreen() {
           </TouchableOpacity>
         </View>
 
-        <TextInput
-          style={[
-            styles.searchInput,
-            { backgroundColor: colors.card, borderColor: colors.border, color: colors.text },
-          ]}
-          placeholder="🔍 Search vendor by name or phone..."
-          value={searchQuery}
-          onChangeText={setSearchQuery}
-          placeholderTextColor="#999"
-        />
+        <View>
+          <TextInput
+            style={[
+              styles.searchInput,
+              { backgroundColor: colors.card, borderColor: colors.border, color: colors.text, paddingRight: 48 },
+            ]}
+            placeholder="🔍 Search vendor by name or phone..."
+            value={searchQuery}
+            onChangeText={(text) => {
+              setSearchQuery(text);
+              setVoiceSearch(false);
+            }}
+            placeholderTextColor="#999"
+          />
+          <MicButton
+            mode="search"
+            title="Say the vendor's name"
+            hint="e.g. Sri Balaji Hydraulics"
+            hints={vendors.map((v) => v.name)}
+            accessibilityLabel="Search vendors by voice"
+            onText={(text) => {
+              setSearchQuery(toLatin(text));
+              setVoiceSearch(true);
+            }}
+            style={micInBox}
+          />
+        </View>
 
         <FlatList
           data={filteredVendors}

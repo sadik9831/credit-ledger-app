@@ -76,6 +76,8 @@ import {
   attachmentsLabel,
 } from '../../utils/attachments';
 import { BillAttachmentPicker, BillAttachmentsViewer } from '../../components/BillAttachmentSection';
+import { MicButton, appendSpoken, micInBox } from '../../components/voice/MicButton';
+import { rankByName, SHOP_WORDS, toLatin } from '../../utils/voiceText';
 
 interface Customer {
   id: string;
@@ -193,6 +195,8 @@ export default function CustomersScreen() {
 
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
+  // The search was spoken: show names that sound alike, best first
+  const [voiceSearch, setVoiceSearch] = useState(false);
   // Stock items: deleting an invoice entry that took items out of stock puts them back
   const stockItems = useStockItems(user?.uid);
   const stockById = new Map(stockItems.map((i) => [i.id, i]));
@@ -234,6 +238,7 @@ export default function CustomersScreen() {
     setHandledListRequest(listRequest);
     setSelectedCustomer(null);
     setSearchQuery(''); // the full list, not the last search
+    setVoiceSearch(false);
   }
 
   // Recently opened customers (newest first), shown after the favourites. Kept only while the app
@@ -1098,13 +1103,17 @@ export default function CustomersScreen() {
     }
   };
 
-  // Filter customer list by search (by name, phone, or place/village)
-  const filteredCustomers = customers.filter(
-    (c) =>
-      c.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (c.phone && c.phone.includes(searchQuery)) ||
-      (c.place && c.place.toLowerCase().includes(searchQuery.toLowerCase()))
-  );
+  // Filter customer list by search (by name, phone, or place/village); a spoken name finds
+  // names that sound alike, best first ("Ramesh Kadapa" puts the Ramesh from Kadapa first)
+  const spokenSearch = voiceSearch && !!searchQuery.trim();
+  const filteredCustomers = spokenSearch
+    ? rankByName(searchQuery, customers, (c) => c.name, (c) => c.place)
+    : customers.filter(
+        (c) =>
+          c.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+          (c.phone && c.phone.includes(searchQuery)) ||
+          (c.place && c.place.toLowerCase().includes(searchQuery.toLowerCase()))
+      );
 
   // Recently opened customers shown in the list (favourites are already at the top)
   const shownRecentIds = recentIds
@@ -1116,7 +1125,7 @@ export default function CustomersScreen() {
   };
 
   // Sort customers: Newly added first, then Favorites, then recently opened, then alphabetically
-  const sortedCustomers = [...filteredCustomers].sort((a, b) => {
+  const sortedCustomers = spokenSearch ? filteredCustomers : [...filteredCustomers].sort((a, b) => {
     // Priority 1: Newly added customers (in newlyAddedIds and 0 transactions) come first
     const aIsNew = newlyAddedIds.includes(a.id) && !a.currentBalance ? 1 : 0;
     const bIsNew = newlyAddedIds.includes(b.id) && !b.currentBalance ? 1 : 0;
@@ -2425,18 +2434,28 @@ export default function CustomersScreen() {
                   placeholderTextColor="#999"
                 />
 
-                <TextInput
-                  style={[
-                    styles.input,
-                    styles.textArea,
-                    { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text },
-                  ]}
-                  placeholder="Description (e.g. Rice 10kg, Bill #104, UPI Payment)"
-                  value={transactionData.description}
-                  onChangeText={(text) => setTransactionData({ ...transactionData, description: text })}
-                  multiline
-                  placeholderTextColor="#999"
-                />
+                <View>
+                  <TextInput
+                    style={[
+                      styles.input,
+                      styles.textArea,
+                      { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text, paddingRight: 48 },
+                    ]}
+                    placeholder="Description (e.g. Rice 10kg, Bill #104, UPI Payment)"
+                    value={transactionData.description}
+                    onChangeText={(text) => setTransactionData({ ...transactionData, description: text })}
+                    multiline
+                    placeholderTextColor="#999"
+                  />
+                  <MicButton
+                    title="Speak the description"
+                    hint="e.g. 2 pipe half inch, bill 104"
+                    hints={SHOP_WORDS}
+                    accessibilityLabel="Speak the description"
+                    onText={(text) => setTransactionData((data) => ({ ...data, description: appendSpoken(data.description, text) }))}
+                    style={micInBox}
+                  />
+                </View>
 
                 <TextInput
                   style={[
@@ -2522,16 +2541,33 @@ export default function CustomersScreen() {
           </View>
         </View>
 
-        <TextInput
-          style={[
-            styles.searchInput,
-            { backgroundColor: colors.card, borderColor: colors.border, color: colors.text },
-          ]}
-          placeholder="🔍 Search customer by name, village/place, or phone..."
-          value={searchQuery}
-          onChangeText={setSearchQuery}
-          placeholderTextColor="#999"
-        />
+        <View>
+          <TextInput
+            style={[
+              styles.searchInput,
+              { backgroundColor: colors.card, borderColor: colors.border, color: colors.text, paddingRight: 48 },
+            ]}
+            placeholder="🔍 Search customer by name, village/place, or phone..."
+            value={searchQuery}
+            onChangeText={(text) => {
+              setSearchQuery(text);
+              setVoiceSearch(false);
+            }}
+            placeholderTextColor="#999"
+          />
+          <MicButton
+            mode="search"
+            title="Say the customer's name"
+            hint="e.g. Ramesh — or Ramesh Kadapa to pick by place"
+            hints={customers.map((c) => c.name)}
+            accessibilityLabel="Search customers by voice"
+            onText={(text) => {
+              setSearchQuery(toLatin(text));
+              setVoiceSearch(true);
+            }}
+            style={micInBox}
+          />
+        </View>
 
         <FlatList
           data={sortedCustomers}
